@@ -2,15 +2,26 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { access, mkdir, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { chromium } from 'playwright';
 
 const root = process.cwd();
 const standalone = path.join(root, '.next/standalone');
+const skillFiles = ['SKILL.md', 'references/interaction.md', 'references/review.md'];
+const skillText = await Promise.all(skillFiles.map(file => readFile(path.join(root, 'skills/frontend-design', file), 'utf8')));
 const output = path.join(root, 'artifacts/next-migration-20261025');
 const base = 'http://127.0.0.1:5185';
 const reasoning = 'PRIVATE_REASONING_FIXTURE_DO_NOT_EXPOSE';
+const architecturePrivateMarker = 'PRIVATE_TASK_ARCHITECTURE_FIXTURE_DO_NOT_EXPOSE';
+const stylePrivateMarker = 'PRIVATE_VISUAL_DIRECTION_FIXTURE_DO_NOT_EXPOSE';
+const taskArchitecture = {
+  learningActions: ['输入课程问题', '对照资料与答案来源'],
+  structureCandidates: ['资料与问题共享工作区', '资料阅读与问题分视图'], chosenStructure: '资料与问题共享工作区',
+  choiceReason: `当前问题和资料对照共享上下文。${architecturePrivateMarker}`,
+  taskViews: [{ name: '课程资料问答', task: '从资料中理解问题并核对来源', workspace: '输入、答案与可展开出处组成稳定工作区', interaction: '输入问题后查看对应答案和资料', motion: '资料关系可变化，输入与阅读保持稳定', support: '解释随当前答案展开' }],
+};
+const style = { direction: '浅色资料图谱与稳定阅读面的课程工作界面', alternatives: ['以连续原文与边注展开组织资料阅读'], palette: ['浅色阅读背景', '深色正文', '主题强调色'], typography: '使用系统字体，标题、正文与来源层级清楚。', composition: '问题输入与资料图形并列，答案和出处按阅读顺序展开', surfaces: '清楚的实色阅读面配细线资料关系', imagery: '资料形态与关系图共享清晰轮廓', motion: '资料关联缓慢变化，正文和输入保持稳定', differentiation: `由资料图谱、浅色阅读材质与关联运动共同定义方向。${stylePrivateMarker}` };
 const steps = []; const modelCalls = []; let child; let browser; let fake;
 let ready = []; let cancelUpstreamStarted = false; let cancelledUpstream = false; let writerFinalSent = false; let finalSent = false; let failure;
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -45,13 +56,16 @@ async function fakeModel(request, response) {
     modelCalls.push({ round: modelCalls.length + 1, task: context.task, toolResults: results.length, ...(context.task === 'generate_prompt' ? { catalogCount: context.referenceLibrary.catalogCount, preloadedCount: context.availableCatalog.length } : {}) });
     if (context.task === 'plan_design') {
       assert.equal(sent.tools, undefined);
+      assert.ok(sent.messages[0].content.includes(skillText[0]) && sent.messages[0].content.includes(skillText[1]));
+      assert.ok(!sent.messages[0].content.includes(skillText[2]));
       return complete(response, JSON.stringify({
         subject: '资料学习工作台', userTask: '学生输入问题、检索课程资料并查看答案来源。',
+        taskArchitecture,
         concept: '资料主题图形连接输入与答案区域，保持操作入口清楚。',
         composition: '问题输入与资料主题主视觉并列，下方展示答案和可展开的出处。',
         primaryVisual: { subject: '课程资料与来源关系图形', visibleScale: '首屏中可辨识的主要图形', material: '边缘清楚、层次分明的资料形态', motion: '资料关系缓慢变化，输入与正文保持稳定，支持暂停。' },
         navigation: '提问、资料与历史记录均有明确可操作入口。', readingArea: '答案和资料出处放在独立稳定阅读面。',
-        style: { palette: ['浅色阅读背景', '深色正文', '主题强调色'], typography: '使用系统字体，标题、正文与来源层级清楚。' },
+        style,
         assets: [{ name: '资料主题图形', acquisition: '按需求独立绘制或获取合适素材', quality: '主体轮廓清楚，适配首屏尺寸', fallback: '使用静态资料关系图形' }],
         searches: [{ query: '资料图形空间分层', purpose: '查找适合独立装饰层的参考机制', layer: 'page-background' }],
         acceptance: ['问题输入和资料入口可实际操作。', '答案与出处可阅读且不随装饰层位移。', '手机可操作，暂停与减少动态模式有效。'],
@@ -59,12 +73,18 @@ async function fakeModel(request, response) {
     }
     if (context.task === 'review_design_prompt') {
       assert.equal(sent.tools, undefined);
+      assert.ok(skillText.every(text => sent.messages[0].content.includes(text)));
       assert.ok(context.plan.primaryVisual.subject && context.draft.developerPrompt);
+      assert.deepEqual(context.plan.taskArchitecture, taskArchitecture);
+      assert.deepEqual(context.plan.style, style);
       assert.equal(context.referenceDetails.length, 1);
       return complete(response, JSON.stringify({ verdict: 'pass', summary: '文字审查通过；未渲染页面。', issues: [] }), undefined, context.task);
     }
     assert.equal(context.task, 'generate_prompt');
+    assert.ok(!sent.messages[0].content.includes(skillText[0]));
     assert.ok(context.designPlan.primaryVisual.subject);
+    assert.deepEqual(context.designPlan.taskArchitecture, taskArchitecture);
+    assert.deepEqual(context.designPlan.style, style);
     if (!results.length) return complete(response, null, { name: 'search_reference_library', args: { query: ready.find(entry => entry.stage === 'effect').name, limit: 1 } });
     const last = results.at(-1);
     if (last.candidates) return complete(response, null, { name: 'get_reference_details', args: { refKeys: [last.candidates[0].refKey] } });
@@ -87,6 +107,8 @@ async function waitFor(predicate, milliseconds = 15000) {
 
 try {
   await access(path.join(standalone, 'server.js')); await mkdir(output, { recursive: true });
+  for (const [index, file] of skillFiles.entries()) assert.equal(await readFile(path.join(standalone, 'skills/frontend-design', file), 'utf8'), skillText[index]);
+  record('独立产物包含完整设计skill，规划与审查将使用项目内资料');
   fake = createServer((request, response) => { void fakeModel(request, response); }).listen(0, '127.0.0.1');
   await once(fake, 'listening');
   const fakePort = fake.address().port;
@@ -142,7 +164,8 @@ try {
   assert.ok(events.some(event => event.type === 'message'));
   assert.equal(events.at(-1).type, 'result'); assert.equal(events.at(-1).result.referenceEntryIds.length, 1); assert.ok(!streamed.includes(reasoning));
   assert.deepEqual(events.at(-1).result.designProcess, { planned: true, reviewed: true, repaired: false, renderedPageVerified: false });
-  for (const key of ['plan', 'designPlan', 'review', 'designReview', 'rawJSON', 'rawResponse', 'reasoning_content']) assert.equal(Object.hasOwn(events.at(-1).result, key), false);
+  for (const key of ['plan', 'designPlan', 'taskArchitecture', 'review', 'designReview', 'rawJSON', 'rawResponse', 'reasoning_content']) assert.equal(Object.hasOwn(events.at(-1).result, key), false);
+  assert.ok(!streamed.includes('taskArchitecture') && !streamed.includes(architecturePrivateMarker) && !streamed.includes(stylePrivateMarker) && !streamed.includes('"style"'));
   assert.ok(draftBeforeWriterCompleted, '须在假模型作者完成前收到待审查草稿正文帧'); assert.equal(finalSent, true);
   assert.deepEqual(modelCalls.map(call => call.task), ['plan_design', 'generate_prompt', 'generate_prompt', 'generate_prompt', 'review_design_prompt']);
   const authorCalls = modelCalls.filter(call => call.task === 'generate_prompt');

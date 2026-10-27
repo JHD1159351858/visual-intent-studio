@@ -9,6 +9,7 @@ import { deepseekAnswer, DEEPSEEK_MAX_DURATION_MS } from './deepseek';
 import { planDesign, reviewDesignPrompt } from './design-planning';
 import type { DesignPlan, DesignReview } from '../shared/design-planning';
 import { designPromptInstructions } from './design-prompt-instructions';
+import { loadDesignSkill } from './design-skills';
 import { createReferenceLibrary } from './reference-search';
 import { loadDesignLibrary, selectDesignBasis } from './design-library';
 import type { ModelConfig } from './model';
@@ -75,23 +76,26 @@ export async function generateDesignPrompt(config: ModelConfig, request: DesignP
 async function generateDesignPromptWorkflow(config: ModelConfig, request: DesignPromptRequest, entries: CatalogEntry[], rootDir: string, options: PromptOptions): Promise<DesignPromptResult> {
   validateDesignPromptInput(request, entries);
   options.signal?.throwIfAborted();
+  const designSkill = config.provider === 'deepseek' ? await loadDesignSkill(request) : undefined;
   const historyStore = new SelectionHistoryStore(rootDir);
   let history: Awaited<ReturnType<SelectionHistoryStore['list']>> = [];
   let historyAvailable = true;
   try { history = await historyStore.list(); } catch { historyAvailable = false; }
   let diversity = createDiversityContext(request, entries.filter(isReady), history);
+  const recentVisualDirections = diversity.recentDesigns.filter(record => record.visualDirection).slice(0, 5).map(record => ({ purpose: record.purpose, visualDirection: record.visualDirection! }));
   let designPlan: DesignPlan | undefined;
   if (config.provider === 'deepseek') {
-    options.onMessage?.('正在规划整页设计：结合学科、使用任务和偏好，确定主视觉、构图与素材要求……');
+    options.onMessage?.('正在规划任务与整页视觉方向：比较结构、配色、字体、材质和图像手法，再安排各工作区……');
     designPlan = await planDesign(config, {
       brief: request.brief,
       conversation: (request.messages || []).filter(message => message.role === 'user'),
       confirmedSelections: request.selections.map(selection => ({ ...selection, target: selectionTarget(selection), layer: selectionLayer(selection), title: entries.find(entry => entry.id === selection.entryId)!.title })),
       motion: motionIntensity(request),
       recentDesigns: diversity.recentDesigns.slice(0, 5).map(record => ({ purpose: record.purpose, mainVisuals: record.mainVisuals })),
-    }, { signal: options.signal });
+      recentVisualDirections,
+    }, { signal: options.signal, skillGuidance: designSkill?.planning });
     options.signal?.throwIfAborted();
-    options.onMessage?.('整页设计规划完成，正在按主体形态和运动机制检索参考，并编写实施要求（待审查）……');
+    options.onMessage?.('任务与结构规划完成，正在按各任务的表现需要检索参考，并编写实施要求（待审查）……');
   }
   const writerOptions = { ...options, designPlan, onMessage: (content: string) => options.onMessage?.(designPlan && !content.startsWith('正在') ? `开发提示词草稿（待审查）\n${content}` : content) };
   const first = await generateDesignPromptOnce(config, request, entries, rootDir, { ...writerOptions, diversity });
@@ -122,8 +126,8 @@ async function generateDesignPromptWorkflow(config: ModelConfig, request: Design
     const knowledge = await loadCaseKnowledge(rootDir, entries);
     const review = async (draft: DesignPromptResult, previousIssues?: DesignReview['issues']): Promise<DesignReview> => {
       options.signal?.throwIfAborted();
-      options.onMessage?.('正在独立审查提示词：核对主题构图、素材品质、来源适配与需求完整性；此步骤不代表页面视觉验收……');
-      return reviewDesignPrompt(config, { plan: designPlan, request, draft, referenceDetails: draft.referenceEntryIds.map(id => ({ ...compactEntry(entries.find(entry => entry.id === id)!, knowledge.get(id)), implementationKnowledge: knowledge.get(id) })), ...(previousIssues ? { previousIssues } : {}) }, { signal: options.signal });
+      options.onMessage?.('正在独立审查提示词：核对任务工作区、交互与帮助位置、来源适配和需求完整性；此步骤不代表页面视觉验收……');
+      return reviewDesignPrompt(config, { plan: designPlan, request, draft, referenceDetails: draft.referenceEntryIds.map(id => ({ ...compactEntry(entries.find(entry => entry.id === id)!, knowledge.get(id)), implementationKnowledge: knowledge.get(id) })), recentVisualDirections, ...(previousIssues ? { previousIssues } : {}) }, { signal: options.signal, skillGuidance: designSkill?.review });
     };
     let assessment = await review(result);
     let repaired = false;
@@ -148,7 +152,7 @@ async function generateDesignPromptWorkflow(config: ModelConfig, request: Design
   let historySaved = false;
   if (historyAvailable) {
     try {
-      await historyStore.record({ pageKey: pageKeyFor(request), purpose: (result.requirementDraft?.goal || request.brief).slice(0, 180), referenceEntryIds: result.referenceEntryIds, mainVisuals: result.mainVisuals || [] }, { signal: options.signal });
+      await historyStore.record({ pageKey: pageKeyFor(request), purpose: (result.requirementDraft?.goal || request.brief).slice(0, 180), referenceEntryIds: result.referenceEntryIds, mainVisuals: result.mainVisuals || [], ...(designPlan ? { visualDirection: designPlan.style } : {}) }, { signal: options.signal });
       historySaved = true;
     } catch { /* Keep a validated prompt available when local history cannot be saved. */ }
   }

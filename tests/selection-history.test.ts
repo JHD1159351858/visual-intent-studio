@@ -21,6 +21,15 @@ const sample = (pageKey = 'page-one') => ({
   referenceEntryIds: ['aurora', 'floating-books'],
   mainVisuals: [{ role: 'hero' as const, family: 'floating-objects', entryIds: ['floating-books'], description: '悬浮的课程书册' }],
 });
+const visualDirection = (direction = '暖色档案编辑风格') => ({
+  direction,
+  palette: ['暖白', '朱红'],
+  typography: '衬线标题配易读的无衬线正文',
+  composition: '资料索引与长篇阅读并列',
+  surfaces: '平面纸张质感与细分隔线',
+  imagery: '与资料主题有关的实物图像',
+  motion: '索引切换时短暂淡入，正文保持稳定',
+});
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
 
 describe('recent selection history persistence', () => {
@@ -37,6 +46,70 @@ describe('recent selection history persistence', () => {
     const saved = await readFile(path.join(root, 'data/selection-history.json'), 'utf8');
     expect(saved).not.toContain('prompt');
     expect(saved).not.toContain('apiKey');
+  });
+
+  it('persists the compact visual direction across store instances', async () => {
+    const root = await temporaryRoot();
+    const summary = { ...sample(), visualDirection: visualDirection() };
+    await new SelectionHistoryStore(root).record(summary);
+    const records = await new SelectionHistoryStore(root).list();
+    expect(records[0].visualDirection).toEqual(summary.visualDirection);
+    expect(JSON.parse(await readFile(path.join(root, 'data/selection-history.json'), 'utf8'))[0].visualDirection).toEqual(summary.visualDirection);
+  });
+
+  it('reads legacy records without a visual direction and preserves them on the next write', async () => {
+    const root = await temporaryRoot();
+    const legacy = { ...sample('legacy-page'), id: 'legacy-record', createdAt: '2026-10-25T00:00:00.000Z' };
+    await mkdir(path.join(root, 'data'), { recursive: true });
+    await writeFile(path.join(root, 'data/selection-history.json'), JSON.stringify([legacy]), 'utf8');
+    const store = new SelectionHistoryStore(root);
+    expect(await store.list()).toEqual([legacy]);
+    await store.record({ ...sample('new-page'), visualDirection: visualDirection() });
+    expect((await new SelectionHistoryStore(root).list())[1]).toEqual(legacy);
+  });
+
+  it('strips unknown sensitive fields from the visual direction before saving', async () => {
+    const root = await temporaryRoot();
+    const summary = { ...sample(), visualDirection: { ...visualDirection(), prompt: 'PRIVATE_FULL_PROMPT', alternatives: ['PRIVATE_ALTERNATIVE'], differentiation: 'PRIVATE_COMPARISON', private: { conversation: 'PRIVATE_CHAT' } } };
+    await new SelectionHistoryStore(root).record(summary);
+    const records = await new SelectionHistoryStore(root).list();
+    expect(records[0].visualDirection).toEqual(visualDirection());
+    expect(await readFile(path.join(root, 'data/selection-history.json'), 'utf8')).not.toMatch(/PRIVATE_|prompt|alternatives|differentiation|conversation/);
+  });
+
+  it('replaces the visual direction when the same page is updated', async () => {
+    const store = new SelectionHistoryStore(await temporaryRoot());
+    await store.record({ ...sample('page-one'), visualDirection: visualDirection() });
+    await store.record(sample('page-two'));
+    const replacement = { ...visualDirection('冷色仪器控制台'), palette: ['深灰', '青色'], composition: '参数调节与实验结果分列' };
+    await store.record({ ...sample('page-one'), visualDirection: replacement });
+    const records = await store.list();
+    expect(records.map(record => record.pageKey)).toEqual(['page-one', 'page-two']);
+    expect(records[0].visualDirection).toEqual(replacement);
+  });
+
+  it('accepts the visual direction at every declared field limit', async () => {
+    const store = new SelectionHistoryStore(await temporaryRoot());
+    const maximum = { direction: '方'.repeat(200), palette: Array(8).fill('色'.repeat(80)), typography: '字'.repeat(300), composition: '构'.repeat(500), surfaces: '面'.repeat(400), imagery: '图'.repeat(400), motion: '动'.repeat(400) };
+    await store.record({ ...sample(), visualDirection: maximum });
+    expect((await store.list())[0].visualDirection).toEqual(maximum);
+  });
+
+  it.each([
+    ['direction', { direction: '方'.repeat(201) }],
+    ['empty palette', { palette: [] }],
+    ['too many colors', { palette: Array(9).fill('蓝') }],
+    ['long color', { palette: ['色'.repeat(81)] }],
+    ['typography', { typography: '字'.repeat(301) }],
+    ['composition', { composition: '构'.repeat(501) }],
+    ['surfaces', { surfaces: '面'.repeat(401) }],
+    ['imagery', { imagery: '图'.repeat(401) }],
+    ['motion', { motion: '动'.repeat(401) }],
+  ])('rejects a visual direction beyond its %s boundary without writing history', async (_label, change) => {
+    const store = new SelectionHistoryStore(await temporaryRoot());
+    const summary = { ...sample(), visualDirection: { ...visualDirection(), ...change } };
+    await expect(async () => { await store.record(summary); }).rejects.toThrow();
+    expect(await store.list()).toEqual([]);
   });
 
   it('replaces earlier revisions of the same page without increasing frequency', async () => {

@@ -12,9 +12,15 @@ const request: DesignPromptRequest = { brief: '为学生设计声学实验，保
 const draft: DesignPromptResult = { message: '草稿', developerPrompt: '页面以声波传播模型为首屏主体，问题输入和实验答案保持稳定。背景声波沿水平方向持续扩散；保留静态降级、暂停入口和减少动态模式。学生可调整频率并比较实验现象，长篇答案区域不随背景移动。', referenceEntryIds: [], assumptions: [] };
 const plan = (subject = '声学', userTask = '比较不同频率的声波传播现象') => ({
   subject, userTask, concept: '以可比较的实验现象组织学习路径', composition: '主体位于首屏右侧，左侧保留任务与操作入口，答案另设稳定区域',
+  taskArchitecture: {
+    learningActions: ['调整实验频率', '对照传播现象', '阅读解释'],
+    structureCandidates: ['实验与观察并列工作区', '按步骤切换的实验视图'], chosenStructure: '实验与观察并列工作区',
+    choiceReason: '调整条件时需要同时观察变化，解释可按当前实验展开。',
+    taskViews: [{ name: '传播实验', task: userTask, workspace: '条件控制与波形观察并列，解释使用稳定阅读区', interaction: '调整频率并比较现象', motion: '波形随条件联动，支持暂停与减少动态', support: '在当前实验旁按需展开解释' }],
+  },
   primaryVisual: { subject: `${subject}实验对象`, visibleScale: '占首屏约一半，避免遮挡控件', material: '需获取有清晰结构与透明背景的主题图形', motion: '只让示意背景缓慢推进，输入与正文稳定，支持暂停及减少动态' },
   navigation: '按学习任务切换实验视图', readingArea: '问题、输入、答案在固定版面中清晰可读',
-  style: { palette: ['由实验对象材质决定的主题色', '高对比正文色'], typography: '标题具有层级，正文使用易读字体' },
+  style: { direction: '以波形图谱与实验记录构成清晰的观测界面', alternatives: ['以连续波形长卷串联条件与解释，减少并列实验视图'], palette: ['由实验对象材质决定的主题色', '高对比正文色'], typography: '标题具有层级，正文使用易读字体', composition: '实验操作与波形对照并列，解释保持连续阅读', surfaces: '哑光实验面板配细线分隔，阅读区用清楚实色', imagery: '准确波形与实验结构图共享细线图谱语言', motion: '波形按实验参数联动，正文和输入保持稳定', differentiation: '通过图谱构图、哑光材质与同步实验运动共同建立方向，不假定已有历史页面' },
   assets: [{ name: '实验主体图形', acquisition: '下游按实验原理生成或获取图形，当前待获取', quality: '结构准确、主体清晰，先核对缩小尺寸下的辨识度', fallback: '资源不可用时使用静态原理图并标明待替换' }],
   searches: [{ query: 'wave propagation layered motion', purpose: '检索独立背景层的传播机制', layer: 'page-background' as const }],
   acceptance: ['问题输入和长篇答案稳定', '真实页面中核对主题主体是否清楚，并检查暂停与减少动态行为'],
@@ -37,7 +43,7 @@ describe('design planning', () => {
   });
 
   it('allows empty assets and searches when a copy-only change needs no new references', async () => {
-    const value = { ...plan(), assets: [], searches: [] }; answer.mockResolvedValue(JSON.stringify(value));
+    const value = { ...plan(), taskArchitecture: { learningActions: ['阅读修改后的文案'], structureCandidates: ['保留现有页面结构'], chosenStructure: '保留现有页面结构', choiceReason: '只改文案，不重新组织页面。', taskViews: [{ name: '现有视图', task: '阅读文案', workspace: '保留现有工作区', interaction: '沿用当前操作', motion: '不改变既有动效', support: '保留当前帮助入口' }] }, style: { ...plan().style, alternatives: [], differentiation: '局部文案修改保留已有整体风格，不重新比较其他方向' }, assets: [], searches: [] }; answer.mockResolvedValue(JSON.stringify(value));
     await expect((await planning()).planDesign(config, { brief: '只改文案，不新增参考' })).resolves.toEqual(value);
   });
 
@@ -170,6 +176,16 @@ describe('bounded planning protocol correction', () => {
 });
 
 describe('design prompt text review', () => {
+  it('provides the same known previous directions for evidence-based whole-style comparison', async () => {
+    const recentVisualDirections = [{ purpose: '之前的另一页面', visualDirection: { direction: '暗场中心模型', palette: ['深墨青'], typography: '窄黑体标题与等宽编号', composition: '中心模型与固定侧栏', surfaces: '暗场噪点与暖纸卡', imagery: '三维剖切模型', motion: '对焦、剖切与装配' } }];
+    answer.mockResolvedValue(JSON.stringify(passed()));
+    const context = { ...reviewContext(), recentVisualDirections };
+    await reviewDesignPrompt(config, context);
+    expect(JSON.parse(answer.mock.calls[0][2]).recentVisualDirections).toEqual(recentVisualDirections);
+    expect(answer.mock.calls[0][1]).toContain('系统实施契约');
+    expect(answer.mock.calls[0][1]).toContain('无须草稿宣称');
+  });
+
   it('accepts pass with no issues and supplies only the actual review context', async () => {
     answer.mockResolvedValue(JSON.stringify(passed())); const context = reviewContext();
     await expect((await planning()).reviewDesignPrompt(config, context)).resolves.toEqual(passed());

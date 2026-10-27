@@ -8,7 +8,7 @@ const filter = source => {
   const parts = path.relative(root, source).split(path.sep);
   return !parts.some(part => part.startsWith('.') || part === 'node_modules') && !(parts[0] === 'data' && privateData.has(parts.at(-1)));
 };
-for (const directory of ['data', 'media', 'demos', 'design-library']) {
+for (const directory of ['data', 'media', 'demos', 'design-library', 'skills']) {
   await cp(path.join(root, directory), path.join(destination, directory), { recursive: true, filter });
 }
 await mkdir(path.join(destination, '.next'), { recursive: true });

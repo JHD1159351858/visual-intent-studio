@@ -8,6 +8,18 @@
 .requirements-field :is(input,textarea,select){display:block;min-width:0;font-size:12px;line-height:1.8}
 .requirements-field textarea{min-height:96px}
 .requirements-field :is(input,textarea)::placeholder{color:#9aa4b6}
+.requirements-display{min-width:0;margin:0;padding:13px 14px;border:1px solid #e3e7f1;border-radius:14px;display:flex;flex-direction:column;gap:14px}
+.requirements-display legend{padding:0 5px;font-size:12px;color:#748094}
+.requirements-adaptation-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.requirements-display-group{display:flex;flex-direction:column;gap:8px;min-width:0;font-size:12px;color:#748094}
+.requirements-display-options{display:flex;flex-wrap:wrap;gap:7px}
+.requirements-choice{padding:7px 10px;border:1px solid #e0e5f1;border-radius:10px;background:#fff;font-size:11px;line-height:1.6;color:#7b879a}
+.requirements-choice[aria-pressed=true]{border-color:#aeb9e9;background:#eef1ff;color:#5263a6}
+.requirements-choice:hover{border-color:#b2bced}
+.requirements-viewport{display:flex;flex-direction:column;align-items:flex-start;gap:2px}
+.requirements-viewport small{font-size:10px;color:#929db2}
+.requirements-choice[aria-pressed=true] small{color:#7584b8}
+.requirements-display-note{font-size:10px;line-height:1.8;color:#949fb2}
 .requirements-actions{grid-column:1/-1;display:flex;justify-content:flex-end;gap:9px;padding-top:5px}
 .requirements-summary{min-width:0;padding-bottom:21px;margin-bottom:21px;border-bottom:1px solid #eef1f5}
 .requirements-summary-heading{display:flex;flex-wrap:wrap;align-items:baseline;gap:5px 10px;margin-bottom:13px}
@@ -40,4 +52,4 @@
 .requirements-linked-references{display:flex;flex-direction:column;gap:5px;margin-bottom:14px;padding:12px 14px;border:1px solid #dde3f5;border-radius:14px;background:#f4f6ff;font-size:11px;color:#697794;line-height:1.7}
 .requirements-linked-references strong{font-weight:600;color:#51658e}
 .export-footer p.requirements-stale{padding:9px 11px;margin-bottom:12px;border:1px solid #e7dbba;border-radius:12px;background:#fffaf0;color:#8a713b;line-height:1.7}
-@media(max-width:600px){.requirements-form{grid-template-columns:minmax(0,1fr);gap:15px}.requirements-actions{flex-wrap:wrap}.modal.requirements-modal{padding:22px}}
+@media(max-width:600px){.requirements-form{grid-template-columns:minmax(0,1fr);gap:15px}.requirements-adaptation-grid{grid-template-columns:minmax(0,1fr)}.requirements-actions{flex-wrap:wrap}.modal.requirements-modal{padding:22px}}

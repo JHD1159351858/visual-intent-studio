@@ -10,6 +10,16 @@ export interface SelectionMainVisual {
   description: string;
 }
 
+export interface SelectionVisualDirection {
+  direction: string;
+  palette: string[];
+  typography: string;
+  composition: string;
+  surfaces: string;
+  imagery: string;
+  motion: string;
+}
+
 export interface SelectionHistoryRecord {
   id: string;
   pageKey: string;
@@ -17,6 +27,7 @@ export interface SelectionHistoryRecord {
   createdAt: string;
   referenceEntryIds: string[];
   mainVisuals?: SelectionMainVisual[];
+  visualDirection?: SelectionVisualDirection;
 }
 
 const visualSchema = z.object({
@@ -25,6 +36,15 @@ const visualSchema = z.object({
   entryIds: z.array(z.string()),
   description: z.string(),
 });
+const visualDirectionSchema = z.object({
+  direction: z.string().max(200),
+  palette: z.array(z.string().max(80)).min(1).max(8),
+  typography: z.string().max(300),
+  composition: z.string().max(500),
+  surfaces: z.string().max(400),
+  imagery: z.string().max(400),
+  motion: z.string().max(400),
+});
 const recordSchema = z.object({
   id: z.string().min(1),
   pageKey: z.string().min(1),
@@ -32,6 +52,7 @@ const recordSchema = z.object({
   createdAt: z.string().datetime(),
   referenceEntryIds: z.array(z.string()),
   mainVisuals: z.array(visualSchema).optional(),
+  visualDirection: visualDirectionSchema.optional(),
 });
 const queues = new Map<string, Promise<void>>();
 

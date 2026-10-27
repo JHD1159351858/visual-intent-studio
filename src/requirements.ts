@@ -1,6 +1,7 @@
 import { selectionLayer, selectionTarget } from '../shared/selection';
 import type { CatalogEntry, DesignPromptResult, Message, RequirementDraft } from '../shared/types';
 import type { PageRequirements, Session } from './session';
+import { displayRequirementsText, isDisplayRequirements, normalizeDisplayRequirements } from './display-settings';
 
 export const PROMPT_PREFIX = '专业开发提示词\n';
 const PAGE_REQUIREMENTS_PREFIX = '整页需求更新，以这一版为准：\n';
@@ -14,8 +15,8 @@ export function isRequirementDraft(value: unknown): value is RequirementDraft {
 
 export function applyPageRequirements(session: Session, brief: string, requirements: PageRequirements): Session {
   const nextBrief = clean(brief);
-  const pageRequirements: PageRequirements = { audience: clean(requirements.audience), features: [...new Set(requirements.features.map(clean).filter(Boolean))], visualStyle: clean(requirements.visualStyle), motion: requirements.motion, constraints: clean(requirements.constraints) };
-  const content = `${PAGE_REQUIREMENTS_PREFIX}页面目标：${nextBrief || '未填写'}\n目标用户：${pageRequirements.audience || '未填写'}\n主要功能：${pageRequirements.features.join('、') || '未填写'}\n视觉风格：${pageRequirements.visualStyle || '未填写'}\n动效要求：${motionText[pageRequirements.motion]}\n限制条件：${pageRequirements.constraints || '未填写'}`;
+  const pageRequirements: PageRequirements = { audience: clean(requirements.audience), features: [...new Set(requirements.features.map(clean).filter(Boolean))], visualStyle: clean(requirements.visualStyle), motion: requirements.motion, constraints: clean(requirements.constraints), ...(isDisplayRequirements(requirements.display) ? { display: normalizeDisplayRequirements(requirements.display) } : {}) };
+  const content = `${PAGE_REQUIREMENTS_PREFIX}页面目标：${nextBrief || '未填写'}\n目标用户：${pageRequirements.audience || '未填写'}\n主要功能：${pageRequirements.features.join('、') || '未填写'}\n视觉风格：${pageRequirements.visualStyle || '未填写'}\n动效要求：${motionText[pageRequirements.motion]}\n限制条件：${pageRequirements.constraints || '未填写'}${pageRequirements.display ? `\n显示适配：${displayRequirementsText(pageRequirements.display)}` : ''}`;
   if (session.brief === nextBrief && JSON.stringify(session.pageRequirements) === JSON.stringify(pageRequirements) && session.messages.filter(message => message.role === 'user').at(-1)?.content === content) return session.requirementDraft ? { ...session, requirementDraft: undefined } : session;
   const messages = session.messages.filter(message => message.role === 'user').at(-1)?.content === content ? session.messages : [...session.messages, { role: 'user' as const, content }];
   return { ...session, brief: nextBrief, pageRequirements, messages, ...(session.requirementDraft ? { requirementDraft: undefined } : {}) };

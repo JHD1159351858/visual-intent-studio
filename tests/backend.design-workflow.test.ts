@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { generateDesignPrompt } from '../server/design-prompt';
 import { SelectionHistoryStore } from '../server/selection-history';
+import { pageKeyFor } from '../server/selection-diversity';
 import type { CatalogEntry, DesignPromptRequest, DesignPromptResult, MainVisual } from '../shared/types';
 import type { ModelConfig } from '../server/model';
 
@@ -20,7 +21,20 @@ const request: DesignPromptRequest = { brief: '制作天文观测助手，整理
 const requirementDraft = () => ({ goal: '天文观测助手', audience: '观测者', features: ['整理观测步骤', '观测记录'], visualStyle: '清晰', motion: 'balanced' as const, constraints: '先展示观测任务，保留记录入口' });
 const prompt = '请在目标工程实际实现天文观测助手，先检查现有工程再决定技术组织。页面中心保留完整可读的任务区，任务步骤与记录入口始终可用。主视觉仅占首屏宽度的10%，采用独立装饰层；正文和输入保持稳定。演示数据标注演示；手机恢复单列，支持暂停与减少动态，并交付源代码、可运行页面和真实检查结果。';
 const ready = (changes: Partial<DesignPromptResult> = {}): DesignPromptResult => ({ message: '提示词已整理', developerPrompt: prompt, referenceEntryIds: [], assumptions: [], requirementDraft: requirementDraft(), mainVisuals: [], ...changes });
-const plan = (subject = '天文观测') => ({ subject, userTask: `${subject}任务与记录`, concept: `${subject}主题的空间秩序，规划私有标记`, composition: '主要任务居中，记录入口常驻，装饰主体与阅读面分层', primaryVisual: { subject: `${subject}主题主体`, visibleScale: '投影主体占首屏宽度约45%', material: '细致半透明材质', motion: '装饰层缓慢环绕，正文静止' }, navigation: '任务和记录用明确入口切换', readingArea: '正文使用稳定的高对比阅读面', style: { palette: ['#101820', '#d7e5e8'], typography: '主题标题搭配清晰的无衬线正文' }, assets: [{ name: `${subject}主体轮廓`, acquisition: '使用真实可授权轮廓或精细绘制', quality: '轮廓完整，放大无明显锯齿', fallback: '可信静态轮廓' }], searches: [{ query: 'Prism Orbit', purpose: '寻找独立的环绕装饰机制', layer: 'page-background' }], acceptance: ['首屏任务和记录入口清楚', '装饰层不遮挡正文', '手机和减少动态可用'] });
+const observationArchitecture = {
+  learningActions: ['查看观测步骤', '记录观测结果'],
+  structureCandidates: ['步骤与记录共享工作区', '独立观测记录视图'], chosenStructure: '步骤与记录共享工作区',
+  choiceReason: '记录需要保留当前观测步骤的上下文，结构私有标记。',
+  taskViews: [{ name: '观测任务', task: '依照步骤观察并记录', workspace: '步骤阅读与当前记录并列', interaction: '选择步骤并填写对应记录', motion: '观测主题示意按步骤变化，阅读与输入稳定', support: '帮助在当前步骤中展开' }],
+};
+const observationStyle = {
+  direction: '深色观测图谱与半透明记录面的空间工作界面', alternatives: ['浅底观测手册配平面星图与步骤标注'],
+  palette: ['#101820', '#d7e5e8'], typography: '主题标题搭配清晰的无衬线正文',
+  composition: '观测主体与稳定记录区并列，步骤导航形成清楚节奏', surfaces: '细线图谱叠加半透明记录面，正文保持高对比',
+  imagery: '准确星图、轨道与观测轮廓共享细致线性语言', motion: '观测图形缓慢环绕，输入与阅读不移动',
+  differentiation: '以图谱构图、深色半透明材质和空间运动形成整体方向，风格规划私有标记。',
+};
+const plan = (subject = '天文观测', taskArchitecture = observationArchitecture, style = observationStyle) => ({ subject, userTask: `${subject}任务与记录`, taskArchitecture, concept: `${subject}主题的空间秩序，规划私有标记`, composition: '主要任务居中，记录入口常驻，装饰主体与阅读面分层', primaryVisual: { subject: `${subject}主题主体`, visibleScale: '投影主体占首屏宽度约45%', material: '细致半透明材质', motion: '装饰层缓慢环绕，正文静止' }, navigation: '任务和记录用明确入口切换', readingArea: '正文使用稳定的高对比阅读面', style, assets: [{ name: `${subject}主体轮廓`, acquisition: '使用真实可授权轮廓或精细绘制', quality: '轮廓完整，放大无明显锯齿', fallback: '可信静态轮廓' }], searches: [{ query: 'Prism Orbit', purpose: '寻找独立的环绕装饰机制', layer: 'page-background' }], acceptance: ['首屏任务和记录入口清楚', '装饰层不遮挡正文', '手机和减少动态可用'] });
 const pass = () => ({ verdict: 'pass', summary: '检查通过，审查私有标记', issues: [] });
 const revise = () => ({ verdict: 'revise', summary: '主视觉可见占比不足', issues: [{ category: 'composition', problem: '主体太小，不能形成规划要求的焦点', evidence: '主视觉仅占首屏宽度的10%', fix: '将投影后主体提高到首屏宽度约45%，阅读面保持稳定' }] });
 
@@ -77,6 +91,27 @@ function textLeaves(value: unknown): string[] {
 }
 
 describe('DeepSeek independent design planning and review workflow', () => {
+  it('injects the packaged design method into existing stages and selects task-specific interaction guidance', async () => {
+    const { root } = await fixture();
+    const primary = await readFile('skills/frontend-design/SKILL.md', 'utf8');
+    const interaction = await readFile('skills/frontend-design/references/interaction.md', 'utf8');
+    const critique = await readFile('skills/frontend-design/references/review.md', 'utf8');
+    const network = useModel({});
+    const result = await generateDesignPrompt(model, { ...request, brief: '天文观测助手，输入观测记录并在手机切换任务' }, entries, root);
+    expect(network.stages()).toEqual(['plan_design', 'generate_prompt', 'review_design_prompt']);
+    const [planner, writer, reviewer] = network.calls;
+    for (const call of [planner, reviewer]) {
+      expect(call.instruction).toContain(primary);
+      expect(call.instruction).toContain(interaction);
+    }
+    expect(reviewer.instruction).toContain(critique);
+    expect(writer.context.designPlan).toEqual(plan());
+    expect(writer.instruction).not.toContain(primary);
+    expect(planner.instruction + writer.instruction).not.toContain(critique);
+    expect(result.designProcess?.renderedPageVerified).toBe(false);
+    expect(result.developerPrompt).not.toContain(primary);
+  });
+
   it('corrects malformed writer JSON once and still validates the original read-reference ledger', async () => {
     const { root } = await fixture();
     const resultDraft = ready({ referenceEntryIds: ['orbit'] });
@@ -128,14 +163,65 @@ describe('DeepSeek independent design planning and review workflow', () => {
     expect((await history.list()).map(item => item.referenceEntryIds)).toEqual([['orbit']]);
   });
 
-  it.each(['有机化学实验', '古诗词阅读'])('passes a task-specific %s plan to the writer without fixing one discipline', async subject => {
-    const { root } = await fixture(); const selectedPlan = plan(subject);
+  it('compares only known visual directions from other pages and records the successful direction summary', async () => {
+    const { root, history } = await fixture(); const selectedPlan = plan();
+    const previousDirection = { direction: '纸本档案与朱色批注的阅读界面', palette: ['#f6f1e7', '#6c251e'], typography: '宋体标题配清楚的黑体标注', composition: '原文纵向阅读，批注沿段落展开', surfaces: '哑光纸纹与细线注释', imagery: '档案原件与单色线描', motion: '批注关联按选择展开' };
+    await history.record({ pageKey: 'other-page', purpose: '其他页面的已知方向', referenceEntryIds: [], mainVisuals: [], visualDirection: previousDirection });
+    await history.record({ pageKey: 'legacy-page', purpose: 'LEGACY_STYLE_UNKNOWN', referenceEntryIds: [], mainVisuals: [] });
+    await history.record({ pageKey: pageKeyFor(request), purpose: '当前页面', referenceEntryIds: [], mainVisuals: [], visualDirection: { ...previousDirection, direction: 'CURRENT_PAGE_STYLE_SHOULD_NOT_COMPARE' } });
+    const network = useModel({ plan: () => response(selectedPlan) });
+    const result = await generateDesignPrompt(model, request, entries, root);
+    const planner = network.calls.find(call => call.context.task === 'plan_design')!;
+    expect(planner.context.recentVisualDirections).toHaveLength(1);
+    const recentText = JSON.stringify(planner.context.recentVisualDirections);
+    for (const value of textLeaves(previousDirection)) expect(recentText).toContain(value);
+    expect(recentText).not.toMatch(/CURRENT_PAGE_STYLE_SHOULD_NOT_COMPARE|LEGACY_STYLE_UNKNOWN/);
+    expect(network.calls.find(call => call.context.task === 'generate_prompt')?.context.designPlan.style).toEqual(selectedPlan.style);
+    expect(network.calls.find(call => call.context.task === 'review_design_prompt')?.context.plan.style).toEqual(selectedPlan.style);
+    expect(network.calls.find(call => call.context.task === 'review_design_prompt')?.context.recentVisualDirections).toEqual(planner.context.recentVisualDirections);
+    const saved = (await history.list()).find(item => item.pageKey === pageKeyFor(request))!;
+    const { alternatives: _alternatives, differentiation: _differentiation, ...visualDirection } = selectedPlan.style;
+    expect(saved.visualDirection).toEqual(visualDirection);
+    expect(saved.visualDirection).not.toHaveProperty('alternatives');
+    expect(saved.visualDirection).not.toHaveProperty('differentiation');
+    expect(JSON.stringify(saved)).not.toContain(result.developerPrompt);
+    expect(JSON.stringify(saved)).not.toContain('风格规划私有标记');
+  });
+
+  it('repairs a repeated whole-style combination once using the same previous direction in both reviews', async () => {
+    const { root, history } = await fixture();
+    const previousDirection = { direction: '暗场中心模型', palette: ['深墨青'], typography: '窄黑体与等宽编号', composition: '中心模型与固定侧栏', surfaces: '暗场与纸卡', imagery: '三维剖切', motion: '自转与装配' };
+    await history.record({ pageKey: 'older-project', purpose: '其他项目', referenceEntryIds: [], visualDirection: previousDirection });
+    const repeated = '主体居中，固定侧栏，窄黑体标题与等宽编号，三维剖切图配自转和装配；仅把暗底改为白底。';
+    const replacement = ready({ developerPrompt: prompt + '整页采用不对称图版与大字标题，分层平面线描配阶段推演，解释就近展开。' });
+    const seen: unknown[] = [];
+    const network = useModel({
+      write: (_call, index) => response(index ? replacement : ready({ developerPrompt: prompt + repeated })),
+      review: (call, index) => { seen.push(call.context.recentVisualDirections); return response(index ? pass() : { verdict: 'revise', summary: '整页视觉差异未落实', issues: [{ category: 'implementation', problem: '仅改变明暗，构图、字形和图像组合仍沿用旧方案', evidence: repeated, fix: '落实选定整页方向中的构图和图像语言变化，保留已有功能与确认项' }] }); },
+    });
+    const result = await generateDesignPrompt(model, request, entries, root);
+    expect(network.stages()).toEqual(['plan_design', 'generate_prompt', 'review_design_prompt', 'generate_prompt', 'review_design_prompt']);
+    expect(seen).toEqual([expect.arrayContaining([{ purpose: '其他项目', visualDirection: previousDirection }]), expect.arrayContaining([{ purpose: '其他项目', visualDirection: previousDirection }])]);
+    expect(result.developerPrompt).toContain('不对称图版');
+    expect(result.designProcess?.repaired).toBe(true);
+    expect((await history.list()).filter(item => item.pageKey === pageKeyFor(request))).toHaveLength(1);
+  });
+
+  it.each([
+    { subject: '有机化学实验', style: { direction: '明亮实验剖面与精细分子结构的联动工作台', alternatives: ['暗底发光反应路径与分步实验控制'], palette: ['#edf5f0', '#183b35', '#bd5b35'], typography: '紧凑黑体标题与清楚的实验数据字形', composition: '条件控制与分子阶段并列，实验结果就近展开', surfaces: '哑光浅色操作面配清晰细分隔', imagery: '准确的分子结构与细致半透明剖面', motion: '结构拆解与条件和阶段同步，输入稳定', differentiation: '明亮哑光、剖面图像和联动变化形成完整实验方向' }, architecture: { learningActions: ['调整反应条件', '对照反应阶段'], structureCandidates: ['条件与反应阶段联动工作区', '逐步实验流程'], chosenStructure: '条件与反应阶段联动工作区', choiceReason: '操作条件与反应阶段需要同时对照。', taskViews: [{ name: '反应实验', task: '比较条件对反应过程的影响', workspace: '条件控制与阶段演示并列', interaction: '调整条件并定位反应阶段', motion: '阶段变化与条件操作联动', support: '围绕当前阶段展开解释' }] } },
+    { subject: '古诗词阅读', style: { direction: '墨青长卷与留白意象的诗句阅读空间', alternatives: ['朱色刻本与版画意象的段落批注页'], palette: ['#142d2c', '#e7ece5', '#9db2a8'], typography: '宋体诗句与克制的黑体注释形成疏密节奏', composition: '原文连续阅读，意象与注释随诗句展开', surfaces: '低光泽深色底与轻薄注释面形成安静层次', imagery: '局部留白的水墨意象与诗句语义对应', motion: '意象随选句缓慢舒展，原文与注释稳定', differentiation: '长卷留白、宋体阅读、水墨图像与舒展节奏共同形成方向' }, architecture: { learningActions: ['阅读原文', '对照意象注释'], structureCandidates: ['原文与注释的阅读展开结构', '篇目选择与阅读分视图'], chosenStructure: '原文与注释的阅读展开结构', choiceReason: '阅读需要稳定连续的原文空间，注释随选中的诗句出现。', taskViews: [{ name: '诗词阅读', task: '联系诗句与意象理解原文', workspace: '原文居中，注释在所选诗句附近展开', interaction: '选择诗句查看对应意象与注释', motion: '意象随诗句选择变化，原文保持稳定', support: '赏析问题从当前诗句进入' }] } },
+  ])('passes the $subject task architecture and complete visual direction unchanged to the writer and reviewer', async ({ subject, architecture, style }) => {
+    const { root } = await fixture(); const selectedPlan = plan(subject, architecture, style);
     const network = useModel({ plan: () => response(selectedPlan) });
     const result = await generateDesignPrompt(model, { ...request, brief: `制作${subject}助手，只生成所需提示词` }, entries, root);
     const planner = network.calls.find(call => call.context.task === 'plan_design');
     expect(planner).toBeDefined();
     expect(planner?.context.brief).toContain(subject);
     expect(network.calls.find(call => call.context.task === 'generate_prompt')?.context.designPlan).toEqual(selectedPlan);
+    expect(network.calls.find(call => call.context.task === 'generate_prompt')?.context.designPlan.taskArchitecture).toEqual(architecture);
+    expect(network.calls.find(call => call.context.task === 'review_design_prompt')?.context.plan.taskArchitecture).toEqual(architecture);
+    expect(network.calls.find(call => call.context.task === 'generate_prompt')?.context.designPlan.style).toEqual(style);
+    expect(network.calls.find(call => call.context.task === 'review_design_prompt')?.context.plan.style).toEqual(style);
     expect(result).toMatchObject({ designProcess: { planned: true, reviewed: true, renderedPageVerified: false } });
   });
 
@@ -260,13 +346,13 @@ describe('DeepSeek independent design planning and review workflow', () => {
     useModel({ plan: () => streamed(plan(), 'planner-reasoning-private'), write: () => streamed(ready(), 'writer-reasoning-private'), review: () => streamed(pass(), 'reviewer-reasoning-private') });
     const result = await generateDesignPrompt(model, request, entries, root, { onMessage: content => messages.push(content) });
     expect(result.designProcess).toEqual({ planned: true, reviewed: true, repaired: false, renderedPageVerified: false });
-    expect(JSON.stringify(result)).not.toMatch(/规划私有标记|审查私有标记|primaryVisual|verdict/);
+    expect(JSON.stringify(result)).not.toMatch(/规划私有标记|结构私有标记|风格规划私有标记|审查私有标记|taskArchitecture|primaryVisual|verdict/);
     expect(messages.some(content => /规划|构思/.test(content))).toBe(true);
     expect(messages.some(content => /审查|审核/.test(content))).toBe(true);
     expect(messages.some(content => /待审查|待审核/.test(content))).toBe(true);
     expect(messages.some(content => content.includes('页面中心保留完整可读的任务区'))).toBe(true);
     const visible = messages.join('\n');
-    for (const hidden of ['规划私有标记', '审查私有标记', 'planner-reasoning-private', 'writer-reasoning-private', 'reviewer-reasoning-private', '"primaryVisual"', '"verdict"']) expect(visible).not.toContain(hidden);
+    for (const hidden of ['规划私有标记', '结构私有标记', '风格规划私有标记', '审查私有标记', 'planner-reasoning-private', 'writer-reasoning-private', 'reviewer-reasoning-private', '"taskArchitecture"', '"style"', '"primaryVisual"', '"verdict"']) expect(visible).not.toContain(hidden);
   });
 
   it('keeps the compatible provider on its existing single writer request', async () => {

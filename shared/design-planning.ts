@@ -3,12 +3,29 @@ import type { VisualLayer } from './types';
 export interface DesignPlan {
   subject: string;
   userTask: string;
+  taskArchitecture: {
+    learningActions: string[];
+    structureCandidates: string[];
+    chosenStructure: string;
+    choiceReason: string;
+    taskViews: { name: string; task: string; workspace: string; interaction: string; motion: string; support: string }[];
+  };
   concept: string;
   composition: string;
   primaryVisual: { subject: string; visibleScale: string; material: string; motion: string };
   navigation: string;
   readingArea: string;
-  style: { palette: string[]; typography: string };
+  style: {
+    direction: string;
+    alternatives: string[];
+    palette: string[];
+    typography: string;
+    composition: string;
+    surfaces: string;
+    imagery: string;
+    motion: string;
+    differentiation: string;
+  };
   assets: { name: string; acquisition: string; quality: string; fallback: string }[];
   searches: { query: string; purpose: string; layer?: VisualLayer }[];
   acceptance: string[];

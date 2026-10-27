@@ -1,15 +1,16 @@
 import type { ExportRequest, Message, RequirementDraft, Selection, Stage, VisualLayer } from '../shared/types';
 import { selectionKey, selectionLayer, selectionTarget, visualLayers } from '../shared/selection';
 import { isRequirementDraft, requirementsContextMessages } from './requirements';
+import { isDisplayRequirements, type DisplayRequirements } from './display-settings';
 
 export const STORAGE_KEY = 'jianyi.draft.v1';
-export interface PageRequirements { audience: string; features: string[]; visualStyle: string; motion: 'still' | 'balanced' | 'expressive'; constraints: string }
+export interface PageRequirements { audience: string; features: string[]; visualStyle: string; motion: 'still' | 'balanced' | 'expressive'; constraints: string; display?: DisplayRequirements }
 export interface Session { brief: string; messages: Message[]; stage: Stage; selections: Selection[]; pageRequirements?: PageRequirements; promptFingerprint?: string; requirementDraft?: RequirementDraft; promptReferenceEntryIds?: string[] }
 export const createSession = (): Session => ({ brief: '', messages: [], stage: 'structure', selections: [] });
 const isStage = (value: unknown): value is Stage => ['structure', 'style', 'effect'].includes(String(value));
 const isPageRequirements = (value: unknown): value is PageRequirements => {
   const item = value as PageRequirements;
-  return !!item && typeof item.audience === 'string' && Array.isArray(item.features) && item.features.every(feature => typeof feature === 'string') && typeof item.visualStyle === 'string' && ['still', 'balanced', 'expressive'].includes(item.motion) && typeof item.constraints === 'string';
+  return !!item && typeof item.audience === 'string' && Array.isArray(item.features) && item.features.every(feature => typeof feature === 'string') && typeof item.visualStyle === 'string' && ['still', 'balanced', 'expressive'].includes(item.motion) && typeof item.constraints === 'string' && (item.display === undefined || isDisplayRequirements(item.display));
 };
 
 export function restoreSession(value: string | null): Session {
