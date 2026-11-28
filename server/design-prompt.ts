@@ -16,7 +16,7 @@ import { loadDesignLibrary, selectDesignBasis } from './design-library';
 import type { ModelConfig } from './model';
 import { recommendationText } from './recommendation-text';
 import { sourceDefinitions } from './sources';
-import { SelectionHistoryStore } from './selection-history';
+import { summarizeSiteStructure, SelectionHistoryStore } from './selection-history';
 import { createDiversityContext, findSimilarDesign, pageKeyFor, sanitizeMainVisuals, visualFamiliesFor, visualFamilyNames } from './selection-diversity';
 import { compactCaseKnowledge, loadCaseKnowledge } from './case-knowledge';
 import type { CaseKnowledge } from '../shared/case-knowledge';
@@ -60,7 +60,7 @@ function scopedConstraints(request: DesignPromptRequest, entries: CatalogEntry[]
   }).join('\n');
 }
 
-type PromptOptions = { onMessage?: (content: string) => void; signal?: AbortSignal; persistHistory?: boolean; onPlan?: (plan: DesignPlan) => void };
+type PromptOptions = { visualAssets?: { id: string; title: string; description: string; focalPoint: string; credit: string }[]; onMessage?: (content: string) => void; signal?: AbortSignal; persistHistory?: boolean; onPlan?: (plan: DesignPlan) => void };
 type DiversityContext = ReturnType<typeof createDiversityContext>;
 
 export async function generateDesignPrompt(config: ModelConfig, request: DesignPromptRequest, entries: CatalogEntry[], rootDir: string, options: PromptOptions = {}): Promise<DesignPromptResult> {
@@ -83,7 +83,7 @@ async function generateDesignPromptWorkflow(config: ModelConfig, request: Design
   let historyAvailable = true;
   try { history = await historyStore.list(); } catch { historyAvailable = false; }
   let diversity = createDiversityContext(request, entries.filter(isReady), history);
-  const recentVisualDirections = diversity.recentDesigns.filter(record => record.visualDirection).slice(0, 5).map(record => ({ purpose: record.purpose, visualDirection: record.visualDirection! }));
+  const recentVisualDirections = diversity.recentDesigns.filter(record => record.visualDirection).slice(0, 5).map(record => ({ purpose: record.purpose, visualDirection: record.visualDirection!, ...(record.siteStructure ? { siteStructure: record.siteStructure } : {}) }));
   let designPlan: DesignPlan | undefined;
   let motionGuidance = '';
   if (config.provider === 'deepseek') {
@@ -96,6 +96,7 @@ async function generateDesignPromptWorkflow(config: ModelConfig, request: Design
       motion: motionIntensity(request),
       recentDesigns: diversity.recentDesigns.slice(0, 5).map(record => ({ purpose: record.purpose, mainVisuals: record.mainVisuals })),
       recentVisualDirections,
+      ...(options.visualAssets?.length ? { availableSubjectPhotography: options.visualAssets } : {}),
       motionMethods: motionSelection.methods, allowedMotionPrimary: motionSelection.allowedPrimary, motionPolicy: motionSelection.policy,
       recentMotionDesigns: diversity.recentDesigns.filter(record => record.motionDesign).slice(0, 10).map(record => record.motionDesign),
     }, { signal: options.signal, skillGuidance: designSkill?.planning });
@@ -159,7 +160,7 @@ async function generateDesignPromptWorkflow(config: ModelConfig, request: Design
   let historySaved = false;
   if (historyAvailable && options.persistHistory !== false) {
     try {
-      await historyStore.record({ pageKey: pageKeyFor(request), purpose: (result.requirementDraft?.goal || request.brief).slice(0, 180), referenceEntryIds: result.referenceEntryIds, mainVisuals: result.mainVisuals || [], ...(designPlan ? { visualDirection: designPlan.style, ...(motionIntensity(request) !== 'still' ? { motionDesign: designPlan.motionDesign } : {}) } : {}) }, { signal: options.signal });
+      await historyStore.record({ pageKey: pageKeyFor(request), purpose: (result.requirementDraft?.goal || request.brief).slice(0, 180), referenceEntryIds: result.referenceEntryIds, mainVisuals: result.mainVisuals || [], ...(designPlan ? { visualDirection: designPlan.style, siteStructure: summarizeSiteStructure(designPlan), ...(motionIntensity(request) !== 'still' ? { motionDesign: designPlan.motionDesign } : {}) } : {}) }, { signal: options.signal });
       historySaved = true;
     } catch { /* Keep a validated prompt available when local history cannot be saved. */ }
   }
@@ -213,18 +214,36 @@ async function generateDesignPromptOnce(config: ModelConfig, request: DesignProm
   const context = JSON.stringify({ task: 'generate_prompt', brief: request.brief, conversation, conversationPolicy: '保留全部用户要求与短对话，仅最近一份完整提示词作为修改基线；最新用户修改和已确认选择优先于历史生成内容。', confirmedSelections: request.selections.map(selection => ({ ...selection, target: selectionTarget(selection), layer: selectionLayer(selection), entry: { ...compactEntry(entries.find(entry => entry.id === selection.entryId)!, caseKnowledge.get(selection.entryId)), refKey: referenceKeys.get(selection.entryId) } })), availableCatalog: catalogContext, ...(referenceLibrary ? { referenceLibrary: { catalogCount: available.length, mode: 'search-and-read', policy: '工具可搜索全库；候选摘要不等于已读，采用前须读取详情。availableCatalog仅含已确认或明确点名的预读案例。' } } : {}), designBasis, visualIntent, visualPageReference, visualEffectOptions, selectionDiversity, ...(options.designPlan ? { designPlan: options.designPlan } : {}), ...(options.motionGuidance ? { motionGuidance: options.motionGuidance } : {}), ...(options.designReview ? { designReview: options.designReview } : {}), ...(options.reselection ? { reselection: options.reselection } : {}) });
   let lastMessage = '';
   const onText = (content: string) => { const prompt = recommendationText(content, 'developerPrompt'); if (prompt && !containsCode(prompt) && prompt !== lastMessage) { lastMessage = prompt; options.onMessage?.(prompt); } };
-  let content = config.provider === 'coze' ? await cozeAnswer(config, instruction + '\n待分析资料：\n' + context, { signal: options.signal, onText }) : config.provider === 'deepseek' ? await deepseekToolAnswer(config, instruction, context, referenceLibrary!.tools, { signal: options.signal, onText }) : await compatibleAnswer(config, instruction, context, options.signal ? AbortSignal.any([AbortSignal.timeout(90000), options.signal]) : AbortSignal.timeout(90000), onText);
+  let content: string;
+  let reachedToolLimit = false;
+  if (config.provider === 'deepseek') {
+    try {
+      content = await deepseekToolAnswer(config, instruction, context, referenceLibrary!.tools, { signal: options.signal, onText });
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.code !== 'MODEL_TOOL_LIMIT') throw error;
+      options.signal?.throwIfAborted();
+      reachedToolLimit = true;
+      content = '';
+    }
+  } else if (config.provider === 'coze') {
+    content = await cozeAnswer(config, instruction + '\n待分析资料：\n' + context, { signal: options.signal, onText });
+  } else {
+    const timeout = AbortSignal.timeout(90000);
+    content = await compatibleAnswer(config, instruction, context, options.signal ? AbortSignal.any([timeout, options.signal]) : timeout, onText);
+  }
   let formatCorrected = false;
-  // A provider can return a textual tool request with finish_reason=stop after tools close.
-  // There is no draft to reformat. Synthesize once from the actual read ledger instead.
-  if (config.provider === 'deepseek' && referenceLibrary && /^\s*<[|｜]+DSML[|｜]+\s+(?:calls|invoke)\b/i.test(content)) {
+  // Close retrieval with one tool-free synthesis using only the references actually read.
+  if (config.provider === 'deepseek' && referenceLibrary && (reachedToolLimit || /^\s*<[|｜]+DSML[|｜]+\s+(?:calls|invoke)\b/i.test(content))) {
     formatCorrected = true;
     options.onMessage?.('正在使用已读取的参考资料完成开发提示词……');
     const readReferences = available.filter(entry => referenceLibrary.readEntryIds.has(entry.id)).map(entry => ({
       ...compactEntry(entry, caseKnowledge.get(entry.id)), refKey: referenceKeys.get(entry.id), implementationKnowledge: caseKnowledge.get(entry.id),
     }));
-    content = await deepseekAnswer(config, instruction + '\n检索已结束。基于原任务与 readReferences 直接撰写完整正式 JSON，只能引用已读取的案例。', JSON.stringify({
-      ...JSON.parse(context), task: 'finish_design_prompt', readReferences,
+    content = await deepseekAnswer(config, instruction + '\n检索已结束。直接输出正式JSON。所有案例编号与来源均须来自 readReferences；没有合适的已读案例时写原创实现，referenceEntryIds 和各主视觉的 entryIds 为空数组。', JSON.stringify({
+      task: 'finish_design_prompt', brief: request.brief, conversation, confirmedSelections: request.selections,
+      designPlan: options.designPlan, visualIntent, motionGuidance: options.motionGuidance,
+      designReview: options.designReview, reselection: options.reselection, selectionDiversity: { familyNames: visualFamilyNames },
+      readReferences,
     }), { signal: options.signal, onText, thinking: 'disabled' });
     options.signal?.throwIfAborted();
   }

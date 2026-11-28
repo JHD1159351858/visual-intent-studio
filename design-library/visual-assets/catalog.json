@@ -1,0 +1,41 @@
+[
+  {
+    "id": "ocean-humpback-underwater-noaa",
+    "title": "Humpback Whale Underwater / 水下座头鲸",
+    "description": "A humpback whale rises through deep blue water in the Hawaiian Islands Humpback Whale National Marine Sanctuary. Use for cinematic ocean scale, marine biology, conservation, and underwater exploration; the open water on the left supports readable hero copy.",
+    "keywords": [
+      "ocean",
+      "underwater",
+      "humpback whale",
+      "marine life",
+      "海洋",
+      "水下",
+      "座头鲸",
+      "大型海洋生物"
+    ],
+    "focalPoint": "64% 62%",
+    "credit": "Ed Lyman / NOAA, Hawaiian Islands Humpback Whale National Marine Sanctuary; NOAA permit #14097",
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:Humpback_Whale_Underwater_(37209287981).jpg",
+    "license": "Public domain — U.S. NOAA official-duty work; Public Domain Mark verified by Wikimedia Commons"
+  },
+  {
+    "id": "ocean-rose-atoll-reef-noaa",
+    "title": "Rose Atoll Reef Fish / 罗斯环礁珊瑚鱼群",
+    "description": "Dozens of colorful reef fish gather above the vibrant Rose Atoll reef in the National Marine Sanctuary of American Samoa. Use for biodiversity, coral ecosystems, tropical marine education, and vivid editorial hero imagery.",
+    "keywords": [
+      "ocean",
+      "coral reef",
+      "reef fish",
+      "American Samoa",
+      "海洋",
+      "珊瑚礁",
+      "热带鱼",
+      "鱼群",
+      "美属萨摩亚"
+    ],
+    "focalPoint": "48% 55%",
+    "credit": "Wendy Cover / NOAA, National Marine Sanctuary of American Samoa",
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:NMSAS_-_Rose_Atoll_Fish_(33304906425).jpg",
+    "license": "Public domain — U.S. NOAA official-duty work; Public Domain Mark verified by Wikimedia Commons"
+  }
+]

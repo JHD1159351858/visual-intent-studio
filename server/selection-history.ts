@@ -3,6 +3,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { MotionDesign } from '../shared/motion-design';
+import type { DesignPlan } from '../shared/design-planning';
 import { motionSignatureSchema } from './motion-design';
 
 export interface SelectionMainVisual {
@@ -30,7 +31,18 @@ export interface SelectionHistoryRecord {
   referenceEntryIds: string[];
   mainVisuals?: SelectionMainVisual[];
   visualDirection?: SelectionVisualDirection;
+  siteStructure?: ReturnType<typeof summarizeSiteStructure>;
   motionDesign?: Omit<MotionDesign, 'rationale'>;
+}
+
+export function summarizeSiteStructure(plan: DesignPlan) {
+  return {
+    entry: plan.composition.slice(0, 320),
+    navigation: plan.navigation.slice(0, 320),
+    views: plan.taskArchitecture.taskViews.slice(0, 3).map(view => ({
+      workspace: view.workspace.slice(0, 180), interaction: view.interaction.slice(0, 180),
+    })),
+  };
 }
 
 const visualSchema = z.object({
@@ -56,6 +68,10 @@ const recordSchema = z.object({
   referenceEntryIds: z.array(z.string()),
   mainVisuals: z.array(visualSchema).optional(),
   visualDirection: visualDirectionSchema.optional(),
+  siteStructure: z.object({
+    entry: z.string().max(320), navigation: z.string().max(320),
+    views: z.array(z.object({ workspace: z.string().max(180), interaction: z.string().max(180) })).max(3),
+  }).optional(),
   motionDesign: motionSignatureSchema.optional(),
 });
 const queues = new Map<string, Promise<void>>();

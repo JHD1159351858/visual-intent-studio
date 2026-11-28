@@ -151,6 +151,17 @@ describe('DeepSeek independent design planning and review workflow', () => {
     expect(network.stages()).toEqual(['plan_design', 'generate_prompt', 'finish_design_prompt', 'review_design_prompt']);
   });
 
+  it('exhausts the retrieval budget without dropping a brief with no selected references', async () => {
+    const { root } = await fixture();
+    const network = useModel({ write: () => tool('search_reference_library', { query: '布局' }), format: () => response(ready()) });
+    const result = await generateDesignPrompt(model, request, entries, root);
+    const synthesis = network.calls.filter(call => call.context.task === 'finish_design_prompt');
+    expect(synthesis).toHaveLength(1);
+    expect(synthesis[0].body.tools).toBeUndefined();
+    expect(synthesis[0].context.readReferences).toEqual([]);
+    expect(result.designProcess?.reviewed).toBe(true);
+  });
+
   it('plans, searches and reads references, then reviews before recording a successful result', async () => {
     const { root, history } = await fixture(); const historyAtReview: unknown[][] = [];
     const network = useModel({ write: call => writeWithReference(call, ready({ referenceEntryIds: ['orbit'] })), review: async () => { historyAtReview.push(await history.list()); return response(pass()); } });

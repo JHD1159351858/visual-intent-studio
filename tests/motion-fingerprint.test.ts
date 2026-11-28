@@ -215,14 +215,18 @@ describe('browser motion fixture', () => {
       const labelledPause = '<button onclick="const off=document.body.classList.toggle(\'no-motion\');this.textContent=off?\'动效：关\':\'动效：开\'">动效：开</button>';
       const thinLineHtml = `<!doctype html><style>body{margin:0}@keyframes move{from{transform:translateX(0)}to{transform:translateX(420px)}}#line{animation:move 1s linear infinite alternate}body.no-motion #line{animation-play-state:paused}@media(prefers-reduced-motion:reduce){#line{animation:none}}</style>${labelledPause}<button aria-current="true">当前总览</button><button onclick="const l=document.getElementById('line');l.setAttribute('stroke',l.getAttribute('stroke')==='#111'?'#d30':'#111')">切换线条颜色</button><svg width="900" height="900"><line id="line" x1="40" y1="40" x2="40" y2="860" stroke="#111" stroke-width="1"/></svg>`;
       await writeFile(path.join(htmlDir, 'thin-line.html'), thinLineHtml);
-      await writeFile(path.join(htmlDir, 'paused-css-leak.html'), `<!doctype html><style>body{margin:0}#box{width:900px;height:600px;background:#111;opacity:.1;transition:opacity 1s linear}#box.on{opacity:.9}@media(prefers-reduced-motion:reduce){*{transition:none!important}}</style>${labelledPause}<button onclick="document.getElementById('box').classList.toggle('on')">切换内容</button><div id="box"></div>`);
+      const cssLeakHtml = `<!doctype html><style>body{margin:0}#box{width:900px;height:600px;background:#111;opacity:.1;transition:opacity 1s linear}#box.on{opacity:.9}@media(prefers-reduced-motion:reduce){*{transition:none!important}}</style>${labelledPause}<button>总览导航</button><button id="content-toggle" onclick="document.getElementById('box').classList.toggle('on')">切换内容</button><div id="box"></div>`;
+      await writeFile(path.join(htmlDir, 'paused-css-leak.html'), cssLeakHtml);
       await writeFile(path.join(htmlDir, 'reduced-js-leak.html'), `<!doctype html><style>body{margin:0}#box{width:300px;height:300px;background:#111}</style><button onclick="stopped=true;this.textContent='恢复动效'">暂停动效</button><button onclick="stopped=false;tick()">启动演示</button><div id="box"></div><script>let stopped=true,t=0;function tick(){if(stopped)return;t+=.1;document.getElementById('box').style.transform='translateX('+(240+240*Math.sin(t))+'px)';requestAnimationFrame(tick)}</script>`);
       await writeFile(path.join(root, 'cases.json'), JSON.stringify(cases));
       await writeFile(path.join(root, 'generation-report.json'), JSON.stringify({ results: cases.map((item, index) => index < ids.length
         ? { id: item.id, status: 'generated', htmlFile: `html/${item.id}.html` }
         : { id: item.id, status: 'failed' }) }));
 
-      const audit = spawnSync(process.execPath, [path.resolve('scripts/audit-demo-motion.mjs'), root], { encoding: 'utf8', timeout: 65_000 });
+      const interactionProfile = path.join(root, 'interaction-profile.json');
+      const profile = { schemaVersion: 1, cases: { 'paused-css-leak': { htmlSha256: createHash('sha256').update(cssLeakHtml).digest('hex'), description: '直接切换内容，而不是点总览导航', prepare: [{ scrollY: 0 }], trigger: '#content-toggle' } } };
+      await writeFile(interactionProfile, JSON.stringify(profile));
+      const audit = spawnSync(process.execPath, [path.resolve('scripts/audit-demo-motion.mjs'), root, '--interaction-profile', interactionProfile], { encoding: 'utf8', timeout: 65_000 });
       expect(audit.error).toBeUndefined();
       const staticEvidence = JSON.parse(await readFile(path.join(root, 'motion-evidence', 'static-long.json'), 'utf8'));
       const thinLineEvidence = JSON.parse(await readFile(path.join(root, 'motion-evidence', 'thin-line.json'), 'utf8'));
@@ -237,6 +241,7 @@ describe('browser motion fixture', () => {
       const cssLeak = JSON.parse(await readFile(path.join(root, 'motion-evidence', 'paused-css-leak.json'), 'utf8'));
       expect(cssLeak.pause).toMatchObject({ status: 'fail', idle: { status: 'pass' }, afterInteraction: { status: 'fail' } });
       expect(cssLeak.reducedMotion).toMatchObject({ status: 'pass', afterInteraction: { status: 'pass' } });
+      expect(cssLeak.primaryInteraction).toMatchObject({ htmlSha256: profile.cases['paused-css-leak'].htmlSha256, description: profile.cases['paused-css-leak'].description, trigger: '#content-toggle', source: { path: interactionProfile } });
       const jsLeak = JSON.parse(await readFile(path.join(root, 'motion-evidence', 'reduced-js-leak.json'), 'utf8'));
       expect(jsLeak.reducedMotion).toMatchObject({ status: 'fail', idle: { status: 'pass' }, afterInteraction: { status: 'fail' } });
       expect(thinLineEvidence.htmlSha256).toBe(createHash('sha256').update(thinLineHtml).digest('hex'));
@@ -262,6 +267,12 @@ describe('browser motion fixture', () => {
       const repairedReport = JSON.parse(await readFile(path.join(root, 'motion-evidence-repairs', 'motion-report.json'), 'utf8'));
       expect(repairedReport.rates.repairedCasesAudit).toEqual({ passed: 1, total: 1, rate: 1 });
       expect(repairedReport).toMatchObject({ schemaVersion: 2, repetitionRate: null, passed: false, renderedPageVerified: false, visualReview: { schemaVersion: 1, complete: false, status: 'invalid' }, visualReviewSource: { path: incompleteReview } });
+      profile.cases['paused-css-leak'].htmlSha256 = '0'.repeat(64);
+      await writeFile(interactionProfile, JSON.stringify(profile));
+      const mismatchedAudit = spawnSync(process.execPath, [path.resolve('scripts/audit-demo-motion.mjs'), root, '--case', 'paused-css-leak', '--interaction-profile', interactionProfile], { encoding: 'utf8', timeout: 15_000 });
+      expect(mismatchedAudit.error).toBeUndefined();
+      const mismatched = JSON.parse(await readFile(path.join(root, 'motion-evidence', 'paused-css-leak.json'), 'utf8'));
+      expect(mismatched).toMatchObject({ status: 'failed', error: 'Primary interaction profile HTML hash does not match the selected page.', evidence: { screenshots: [] } });
     } finally {
       await rm(root, { recursive: true, force: true });
     }

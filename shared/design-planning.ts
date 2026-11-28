@@ -28,7 +28,7 @@ export interface DesignPlan {
     motion: string;
     differentiation: string;
   };
-  assets: { name: string; acquisition: string; quality: string; fallback: string }[];
+  assets: { name: string; acquisition: string; quality: string; fallback: string; photoQuery?: string }[];
   searches: { query: string; purpose: string; layer?: VisualLayer }[];
   acceptance: string[];
 }

@@ -14,9 +14,12 @@ import { recommendationText } from './recommendation-text';
 import { selectDesignBasis } from './design-library';
 import { generateDesignPrompt } from './design-prompt';
 import { DEEPSEEK_MAX_DURATION_MS } from './deepseek';
-import { SelectionHistoryStore } from './selection-history';
+import { summarizeSiteStructure, SelectionHistoryStore } from './selection-history';
 import { pageKeyFor } from './selection-diversity';
 import { loadMotionGuidance } from './motion-design';
+import { describeDemoPhotos, embedDemoPhotos, selectDemoPhotos } from './demo-photos';
+import { withoutBundledPhotoData, withoutPhotoData } from '../shared/demo-photos';
+import { findPublicPhoto } from './public-photo';
 
 const layerSchema = z.enum(['layout', 'surface', 'border', 'outer-glow', 'page-background', 'text', 'content']);
 const pagePlanSchema = z.object({
@@ -30,7 +33,7 @@ export const demoRequestSchema = z.object({
   task: z.enum(['generate_demo', 'revise_demo']), brief: z.string().trim().min(1).max(12000),
   messages: z.array(z.object({ role: z.enum(['user', 'assistant']), content: z.string().max(12000) })).max(40).optional(),
   selections: z.array(selectionSchema).max(100),
-  previous: resultSchema.optional(), changeRequest: z.string().trim().max(12000).optional(),
+  previous: resultSchema.extend({ html: z.string().transform(withoutBundledPhotoData).refine(html => withoutPhotoData(html).length <= 250000) }).optional(), changeRequest: z.string().trim().max(12000).optional(),
   conversationId: z.string().trim().min(1).max(100).optional(),
 });
 const invalidResult = () => new ApiError('智能体没有返回完整且可用的页面、方案和提示词；已有页面已保留，请重试。', 502, 'MODEL_INVALID_RESPONSE');
@@ -42,7 +45,7 @@ class DemoTargetError extends ApiError {
 }
 const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src data:; font-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
 
-export function secureHtml(html: string): string {
+export function secureHtml(html: string, includeMotionControl = false): string {
   if (!/^\s*<!doctype\s+html\s*>/i.test(html) || !/<html\b/i.test(html) || !/<head\b/i.test(html) || !/<body\b/i.test(html) || !/<\/html\s*>\s*$/i.test(html)) throw invalidResult();
   const $ = load(html);
   if ($('base, iframe, object, embed, portal').length || $('meta[http-equiv]').toArray().some(node => /refresh/i.test($(node).attr('http-equiv') || ''))) throw unsafeHtml();
@@ -66,6 +69,12 @@ export function secureHtml(html: string): string {
   if (/@import\b/i.test(css) || [...css.matchAll(/url\(\s*(['"]?)(.*?)\1\s*\)/gi)].some(match => !match[2].trim().startsWith('#') && !/^data:image\/(?:png|jpeg|gif|webp|svg\+xml);/i.test(match[2].trim()))) throw unsafeHtml();
   $('meta[http-equiv]').filter((_index, node) => ($(node).attr('http-equiv') || '').toLowerCase() === 'content-security-policy').remove();
   $('head').prepend(`<meta http-equiv="Content-Security-Policy" content="${policy}">`);
+  if (includeMotionControl) {
+    // Finish decorative CSS while keeping the layout and interactive end states usable.
+    const instant = 'transition:none!important;animation-duration:.001ms!important;animation-delay:0s!important;animation-iteration-count:1!important;animation-play-state:running!important;scroll-behavior:auto!important';
+    $('style[data-vis-motion-control]').remove();
+    $('head').append(`<style data-vis-motion-control>:root[data-motion-paused="true"],:root[data-motion-paused="true"] *,:root[data-motion-paused="true"] *::before,:root[data-motion-paused="true"] *::after{${instant}}@media(prefers-reduced-motion:reduce){:root,:root *,:root *::before,:root *::after{${instant}}}</style>`);
+  }
   return $.html();
 }
 
@@ -170,7 +179,7 @@ function validateDemoResult(value: unknown, request: DemoRequest, available: Cat
     const note = `未确认设计建议：采用参考库「${valid.get(id)!.title}」（${id}）的原生 HTML 适配；请在 Demo 中确认。`;
     if (!result.pagePlan.assumptions.includes(note)) result.pagePlan.assumptions.push(note);
   }
-  result.html = secureHtml(result.html);
+  result.html = secureHtml(result.html, true);
   return result;
 }
 
@@ -182,22 +191,37 @@ export async function generateDemo(config: ModelConfig, request: DemoRequest, en
   const overallSignal = options.signal ? AbortSignal.any([deadline, options.signal]) : deadline;
   overallSignal.throwIfAborted();
   const designRequest = { brief: request.brief, messages: request.messages, selections: request.selections, ...(request.conversationId ? { conversationId: request.conversationId } : {}) };
+  const previousHtml = request.task === 'revise_demo' ? withoutPhotoData(request.previous!.html) : '';
+  const photos = await selectDemoPhotos([request.brief, ...(request.messages || []).filter(m => m.role === 'user').map(m => m.content), request.changeRequest].filter(Boolean).join('\n'), request.previous?.html);
   let approvedDesign: DesignPromptResult | undefined;
   let approvedPlan: DesignPlan | undefined;
+  let directFromBrief = false;
   if (needsDesign) {
-    approvedDesign = await generateDesignPrompt(config, designRequest, entries, rootDir, {
-      signal: overallSignal, persistHistory: false, onPlan: plan => { approvedPlan = plan; },
-      onMessage: content => { if (content.startsWith('正在')) options.onMessage?.(content); },
-    });
+    try {
+      approvedDesign = await generateDesignPrompt(config, designRequest, entries, rootDir, {
+        signal: overallSignal, persistHistory: false, visualAssets: describeDemoPhotos(photos), onPlan: plan => { approvedPlan = plan; },
+        onMessage: content => { if (content.startsWith('正在')) options.onMessage?.(content); },
+      });
+    } catch (error) {
+      overallSignal.throwIfAborted();
+      if (!(error instanceof ApiError) || error.code !== 'MODEL_DESIGN_PLAN_INVALID' || request.selections.length) throw error;
+      directFromBrief = true;
+    }
     overallSignal.throwIfAborted();
-    options.onMessage?.('设计提示词已通过文字审查，正在生成页面代码…');
+    options.onMessage?.(directFromBrief ? '规划格式未通过，正在依据原始需求直接制作页面…' : '设计提示词已通过文字审查，正在生成页面代码…');
   }
+  const photoQuery = approvedPlan?.assets.find(asset => asset.photoQuery)?.photoQuery;
+  if (!photos.length && photoQuery) {
+    const photo = await findPublicPhoto(photoQuery, overallSignal);
+    if (photo) photos.push(photo);
+  }
+  const visualAssets = describeDemoPhotos(photos);
   const signal = needsDesign ? AbortSignal.any([overallSignal, AbortSignal.timeout(300000)]) : overallSignal;
   const motionImplementationGuidance = approvedPlan && intensity !== 'still'
     ? await loadMotionGuidance([approvedPlan.motionDesign.primary, ...approvedPlan.motionDesign.secondary]) : undefined;
   signal.throwIfAborted();
-  const available = relevantEntries(entries, request);
-  let designBasis = await selectDesignBasis(rootDir, request, entries);
+  const available = directFromBrief ? [] : relevantEntries(entries, request);
+  let designBasis = directFromBrief ? { selectedRecipe: null, nativeImplementations: [], referenceEntryIds: [] } : await selectDesignBasis(rootDir, request, entries);
   if (approvedDesign) {
     const text = [request.brief, ...(request.messages || []).filter(message => message.role === 'user').map(message => message.content)].join(' ').toLowerCase();
     const selectedRecipe = designBasis.selectedRecipe && [designBasis.selectedRecipe.id, designBasis.selectedRecipe.title].some(name => text.includes(name.toLowerCase())) ? designBasis.selectedRecipe : null;
@@ -220,10 +244,14 @@ visualIntent.intensity 来自最新明确要求，优先于旧对话和范例默
 approvedDesignPrompt 存在时，它是已经通过文字审查的页面实施基线：落实其中的任务结构、整体风格与逐项动效，不因 designBasis 范例另换整套设计。最新用户要求和本次独立单HTML安全协议优先；基线中需要外部依赖或资源的要求应转为自包含的原生实现，不得绕过安全协议，也不得宣称页面已完成浏览器验收。生成器仅输出提示词的限制不适用于本次HTML实施任务。
 motionImplementationGuidance 是本页已选择方法的完整实施资料，直接落实其原生机制、时钟和静态回退，不能只沿用方法名或把主导动效缩成标题入场。教学对象的关键形态与结构应能区分，不能用同一图形仅换颜色表示不同结构。设置暂停class的同时必须实现对应CSS/脚本规则，切换状态与手机断点后都保留可见内容。
 pageDirection 给出选定的构图、主视觉尺度和各任务的操作空间。依照这些信息设置实际布局、排版、主体运动和下一视图的变化。把操作做在承担该任务的对象上；按键后卷轴、图层或数据本身的变化，应与方案一致。暂停时也要处理已经开始的过渡，将界面落在可读可操作的状态。
+首帧本身就要成立：进入展览能看清代表展品的轮廓、纹理与尺度，进入实验能看清可操作的装置，进入阅读能看到有个性的真实版面。按当前用途让用户操作核心内容，明确操作前后哪件主体怎样变化。内页随任务改变构图与导航；勿把独立任务统统画成首页下方的同款卡片。不要用渐变、光斑、细线或粒子独自充当具体展品或产品。
+${visualAssets.length ? 'visualAssets 是可离线嵌入的真实摄影。若符合题材且用户允许摄影，把合适的实物放在首屏有视觉分量的位置；按素材 focalPoint 分别安排宽屏和手机的裁切、文字与动线。写有实际宽高的 <figure data-vis-photo="素材id" role="img" aria-label="照片描述"></figure>，可复用于内页。服务端会填入图片；不要写 src、base64 或外链。蒙版或光影放在单独的层上，保留主体轮廓与细节。展品切换或滚动时让画面构图随内容推进。缺少匹配摄影时，按主题选择可辨识的精细剖面、演奏界面、实时数据图或排印作品，设计入口仍围绕用户要看的对象。局部调整沿用已有素材标记。' : '本次没有预选的摄影。直接用有层次的原生图形、真实排印或可操作图表呈现主题。若用户确切需要实物摄影，可在一处有具体原创画面的容器设置 data-vis-photo-query，值为物体的2至5个通用英文词，省去专名、地址和用户原句。服务端若找到公共领域实物图会打包在成品中；原生画面应在无匹配时可直接使用。不可编造 data-vis-photo 编号。'}
+项目会给生成页面内置即时 CSS 回退。手动暂停装饰动效时设 document.documentElement.dataset.motionPaused='true'，恢复时移除该属性；同一状态还要控制脚本的帧循环、SVG 时间线与计时器。将业务操作直接落到当前状态，避免等待动画结束才显示正文或启用按钮。
 根据完整最新对话形成页面。首次生成时，每个已确认的 ID+target+layer 组合必须分别保留在 effects；selectionTarget 逐字使用对应 confirmedSelections.target，target 映射到真实唯一 DOM id。同一案例用于不同对象不能合并成一个效果。结构、表面、边缘、外光晕分层组合。边缘渐变只用独立伪元素+mask，保留玻璃内部的透明度、模糊和内容，不能把流光铺到卡片表面。非确认的新参考和默认选择写 assumptions，普通内容与基础控件可以补全。referenceEntryId 只能来自 availableCatalog。实现参考只用于解释原生 HTML/CSS/JS 适配，不声称集成原组件或完成浏览器验收。
 target 是 id 属性原值，绝不是 CSS 选择器。示例 HTML：<section id="features-grid"><article class="feature-card">工具内容</article></section>；对应效果应写 {"target":"features-grid","selectionTarget":"功能卡片","layer":"border","behavior":"容器内的功能卡片用 ::before 显示渐变边框"}，表面效果也可 target="features-grid"、layer="surface"，用 behavior/adaptation 指明作用于后代卡片。禁止 target="#features-grid"、".feature-card"、".feature-card::before"。也可为每张卡片分配唯一 id 并分别引用。所有 target 必须能由 document.getElementById(target) 找到唯一对象；输出前逐项核对 HTML。目标容器可以跨部位复用，selectionTarget 必须保持用户对象原文。
 revise_demo 必须沿用 previousHtml/previousPagePlan。changeRequest 仅覆盖明确提及的对象和部位；明确删除或替换对应效果时允许移除该项，其余已确认与旧方案效果一律保留，同一 DOM id、selectionTarget、layer 与 referenceEntryId 沿用。仅调整边框速度不得删除玻璃表面。保持未改动的文案、结构和功能。输出完整更新后的 HTML 及同步提示词。
 HTML 必须 <!doctype html> 开始，具有 html/head/body 完整标签，内嵌 CSS 和 JS，中文文案，实际可交互控件，响应式布局，尊重 prefers-reduced-motion。禁止外部库、CDN、网络请求、远程字体/图片/脚本、iframe/object/embed、base、meta刷新、表单外发和外部链接；允许内联 SVG、CSS 图形和 data:image。禁止密钥或私密配置。保持清晰层次、留白、可读排版和统一色彩。
+交付对象是用户能直接打开的成品前端。把操作完成到结果、返回或重做；入口和文案对应真实实现。未提供的展期、营业信息、联系方式和客户项目不可伪装为真实商家事实；允许示例时标清。隔离预览中 localStorage 等存储可能不可读写，使用内存仍要能完成当前流程。声音结束、预约确认等业务状态独立于动画帧，即使暂停动态也要正确收尾。
 内联脚本只用经典 JavaScript，不使用 type="module"。多行结果字符串用模板字符串，或让 HTML 脚本保留反斜杠+n（\\n），在 JSON 中还须正确再转义成 \\\\n；单引号或双引号字符串里绝不能出现真实换行。所有模拟写作结果、加载动作及示例输出在页面上明确标为「演示」，不能暗示真实调用模型。
 减少动态必须覆盖所有实际时钟：CSS动画用 @media (prefers-reduced-motion: reduce) 关闭；存在 requestAnimationFrame、setInterval、setTimeout 或脚本时间线时，初始化就读取 matchMedia('(prefers-reduced-motion: reduce)').matches，并监听偏好变化。每个自动循环、阶段计时器、restart/reset 入口均遵循同一暂停/减少动态状态。暂停后再次打开弹层、切换标签、展开票据等操作也须立即完成，禁用这些动作的装饰性 animation 与 transition；只验收空闲时静止不够。只关闭CSS而让JS继续自动换阶段不合格。减少动态时静态呈现信息，用户主动操作仍可即时更新；不能靠用户再点一次开关才能生效。手机主要操作至少44px高、关键读数和正文清楚可读，任务导航始终可到达。
 首屏围绕用户的核心任务组织主次，不把全部内容机械排成等权卡片。教学和演示页面的图形必须有必要图例、对象名称、变量/单位与可观察关系，标注示意边界；不能只有主题标题而缺学科表征，也不能用像素单位冒充学科量。抽屉、分区或视图只在支持实际任务时使用，避免巨型空容器与无意义空白。不要为此扩展用户未请求的业务功能；局部修改仍只处理本次明确范围。
@@ -232,12 +260,13 @@ HTML 使用紧凑 CSS/JS，避免重复样板、大型 SVG 或 base64。优先�
 designBasis 是项目整理的整页设计范例和原生组件实现。approvedDesignPrompt 存在时只提供实现参考，不约束布局、分区或整套风格，不能用自动匹配范例覆盖已审查的设计。没有 approvedDesignPrompt 时，可根据 matched selectedRecipe 的用途、分区、视觉参数和实际操作流程完善模糊需求，按需借鉴结构与 nativeImplementations 代码，不直接照搬演示文案。明确的用户需求、visualIntent 与已确认选择优先于范例默认值。代码中的边缘、表面、外光晕分层、参数范围、冲突和手机行为必须保留。所有来源仍仅限 availableCatalog，范例及本地组件 id 不能伪装为 referenceEntryId。nativeImplementations 是可选实现资料，只采用满足本页功能的部分。pagePlan.effects 与 developerPrompt 只描述 HTML 中实际有入口、有事件绑定并能触发的行为；未采用或无入口的模板控件、弹窗及脚本须去掉，不得列为已实现效果或引用。新采用的默认设计写 assumptions；用途不匹配时不强行套用。修订继续使用 previousHtml，不能因范例重新生成整页风格。`;
   const pageDirection = approvedPlan && {
     structure: approvedPlan.taskArchitecture.chosenStructure,
-    views: approvedPlan.taskArchitecture.taskViews.map(({ name, workspace, interaction }) => ({ name, workspace, interaction })),
+    entryComposition: approvedPlan.composition, navigation: approvedPlan.navigation, readingArea: approvedPlan.readingArea,
+    views: approvedPlan.taskArchitecture.taskViews,
     primaryVisual: approvedPlan.primaryVisual,
-    style: { direction: approvedPlan.style.direction, palette: approvedPlan.style.palette, typography: approvedPlan.style.typography, composition: approvedPlan.style.composition },
+    style: { direction: approvedPlan.style.direction, palette: approvedPlan.style.palette, typography: approvedPlan.style.typography, composition: approvedPlan.style.composition, surfaces: approvedPlan.style.surfaces, imagery: approvedPlan.style.imagery },
     ...(intensity !== 'still' ? { motion: approvedPlan.motionDesign } : {}),
   };
-  const context = JSON.stringify({ task: request.task, brief: request.brief, conversation: request.messages || [], visualIntent: { intensity }, ...(approvedDesign ? { approvedDesignPrompt: approvedDesign.developerPrompt, pageDirection } : {}), ...(motionImplementationGuidance ? { motionImplementationGuidance } : {}), confirmedSelections: request.selections.map(selection => ({ ...selection, target: selectionTarget(selection), layer: selectionLayer(selection), entry: compactEntry(entries.find(entry => entry.id === selection.entryId)!) })), availableCatalog: available.map(compactEntry), designRules: rules, ...(designBasis.selectedRecipe || designBasis.nativeImplementations.length ? { designBasis } : {}), ...(request.task === 'revise_demo' ? { previousHtml: request.previous!.html, previousPagePlan: request.previous!.pagePlan, previousDeveloperPrompt: request.previous!.developerPrompt, changeRequest: request.changeRequest } : {}) });
+  const context = JSON.stringify({ task: request.task, brief: request.brief, conversation: request.messages || [], visualIntent: { intensity }, ...(visualAssets.length ? { visualAssets } : {}), ...(approvedDesign ? { approvedDesignPrompt: approvedDesign.developerPrompt, pageDirection } : {}), ...(motionImplementationGuidance ? { motionImplementationGuidance } : {}), confirmedSelections: request.selections.map(selection => ({ ...selection, target: selectionTarget(selection), layer: selectionLayer(selection), entry: compactEntry(entries.find(entry => entry.id === selection.entryId)!) })), availableCatalog: available.map(compactEntry), designRules: rules, ...(designBasis.selectedRecipe || designBasis.nativeImplementations.length ? { designBasis } : {}), ...(request.task === 'revise_demo' ? { previousHtml, previousPagePlan: request.previous!.pagePlan, previousDeveloperPrompt: request.previous!.developerPrompt, changeRequest: request.changeRequest } : {}) });
   let lastMessage = '';
   const onText = (text: string) => { const message = recommendationText(text); if (message && message !== lastMessage) { lastMessage = message; options.onMessage?.(message); } };
   let attemptContext = context;
@@ -254,16 +283,31 @@ designBasis 是项目整理的整页设计范例和原生组件实现。approved
         if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalidResult();
       }
       const result = validateDemoResult(value, request, available);
+      if (result.status === 'ready') {
+        if (directFromBrief) result.pagePlan!.assumptions.push('规划格式未通过，本版依据原始需求直接制作。');
+        if (!photos.length && !photoQuery && result.html.includes('data-vis-photo-query')) {
+          const $ = load(result.html);
+          const query = $('[data-vis-photo-query]').first().attr('data-vis-photo-query') || '';
+          const subject = await findPublicPhoto(query, signal);
+          if (subject) {
+            photos.push(subject);
+            $('[data-vis-photo-query]').filter((_i, e) => $(e).attr('data-vis-photo-query') === query).attr('data-vis-photo', subject.id);
+          }
+          $('[data-vis-photo-query]').removeAttr('data-vis-photo-query');
+          result.html = $.html();
+        }
+        result.html = await embedDemoPhotos(result.html, photos);
+      }
       signal.throwIfAborted();
       if (result.status === 'ready' && approvedDesign && approvedPlan) {
         try {
-          await new SelectionHistoryStore(rootDir).record({ pageKey: pageKeyFor(designRequest), purpose: (approvedDesign.requirementDraft?.goal || request.brief).slice(0, 180), referenceEntryIds: approvedDesign.referenceEntryIds, mainVisuals: approvedDesign.mainVisuals || [], visualDirection: approvedPlan.style, ...(intensity !== 'still' ? { motionDesign: approvedPlan.motionDesign } : {}) }, { signal });
+          await new SelectionHistoryStore(rootDir).record({ pageKey: pageKeyFor(designRequest), purpose: (approvedDesign.requirementDraft?.goal || request.brief).slice(0, 180), referenceEntryIds: approvedDesign.referenceEntryIds, mainVisuals: approvedDesign.mainVisuals || [], visualDirection: approvedPlan.style, siteStructure: summarizeSiteStructure(approvedPlan), ...(intensity !== 'still' ? { motionDesign: approvedPlan.motionDesign } : {}) }, { signal });
         } catch { signal.throwIfAborted(); }
       }
       if (result.message !== lastMessage) options.onMessage?.(result.message);
       return result;
     } catch (error) {
-      if (attempt > 0 || signal.aborted || !(error instanceof ApiError) || !['MODEL_INVALID_RESPONSE', 'MODEL_INVALID_ID', 'DEMO_INVALID_TARGET', 'DEMO_SELECTION_MISSING', 'DEMO_UNSAFE_HTML', 'DEMO_INVALID_SCRIPT'].includes(error.code)) throw error;
+      if (attempt > 0 || signal.aborted || !(error instanceof ApiError) || !['MODEL_INVALID_RESPONSE', 'MODEL_INVALID_ID', 'DEMO_INVALID_TARGET', 'DEMO_INVALID_ASSET', 'DEMO_SELECTION_MISSING', 'DEMO_UNSAFE_HTML', 'DEMO_INVALID_SCRIPT'].includes(error.code)) throw error;
       options.onMessage?.('正在校验并修正页面…');
       lastMessage = '';
       const targets = error instanceof DemoTargetError ? {

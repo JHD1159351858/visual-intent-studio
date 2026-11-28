@@ -1,3 +1,4 @@
+import { withoutBundledPhotoData } from '../shared/demo-photos';
 import type { AppStatus, CatalogEntry, DemoRequest, DemoResult, DesignPromptRequest, DesignPromptResult, ExportRequest, RecommendationRequest, RecommendationResponse, SourceInfo } from '../shared/types';
 import { isDemoResult } from './demo-session';
 import { isRequirementDraft, requirementsContextMessages } from './requirements';
@@ -68,7 +69,7 @@ const isDesignPrompt = (value: unknown): value is DesignPromptResult => { const 
 const promptStream = (body: DesignPromptRequest, onMessage: (content: string) => void, signal?: AbortSignal) => readStream('/design-prompt/stream', body, onMessage, isDesignPrompt, '智能体没有返回完整的专业提示词，请重试。', signal);
 
 const recommendStream = (body: RecommendationRequest, onMessage: (content: string) => void, signal?: AbortSignal) => readStream('/recommend/stream', body, onMessage, isRecommendation, '智能体没有返回完整的推荐结果，请重试。', signal);
-const demoStream = (body: DemoRequest, onMessage: (content: string) => void, signal?: AbortSignal): Promise<DemoResult> => readStream('/demo/stream', body, onMessage, isDemoResult, '智能体没有返回完整的页面与提示词，请重试。', signal);
+const demoStream = (body: DemoRequest, onMessage: (content: string) => void, signal?: AbortSignal): Promise<DemoResult> => readStream('/demo/stream', body.previous ? { ...body, previous: { ...body.previous, html: withoutBundledPhotoData(body.previous.html) } } : body, onMessage, isDemoResult, '智能体没有返回完整的页面与提示词，请重试。', signal);
 
 export const api = {
   designLibrary: () => request<DesignLibrary>('/design-library'),

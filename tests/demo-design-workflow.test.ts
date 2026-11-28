@@ -63,7 +63,7 @@ describe('reviewed design to runnable HTML', () => {
     const result = await generateDemo(model, request, [], directory, { onMessage: value => progress.push(value) });
     expect(design).toHaveBeenCalledWith(model, { brief: request.brief, messages: request.messages, selections: [] }, [], directory, expect.objectContaining({ persistHistory: false, onPlan: expect.any(Function), signal: expect.any(AbortSignal) }));
     expect(context.approvedDesignPrompt).toBe(approved().developerPrompt);
-    expect(context.pageDirection).toMatchObject({ structure: plan().taskArchitecture.chosenStructure, views: [{ workspace: '图形与说明并列' }], primaryVisual: plan().primaryVisual, motion: plan().motionDesign });
+    expect(context.pageDirection).toMatchObject({ structure: plan().taskArchitecture.chosenStructure, navigation: plan().navigation, entryComposition: plan().composition, views: plan().taskArchitecture.taskViews, style: { imagery: plan().style.imagery, surfaces: plan().style.surfaces }, primaryVisual: plan().primaryVisual, motion: plan().motionDesign });
     expect(context.motionImplementationGuidance).toContain('暂停后继续操作');
     expect(context.motionImplementationGuidance).toContain('路径');
     expect(context.motionImplementationGuidance.length).toBeLessThan(14500);
@@ -73,6 +73,7 @@ describe('reviewed design to runnable HTML', () => {
     expect(progress.join('\n')).not.toContain('内部草稿'); expect(progress).not.toContain(approved().developerPrompt);
     const records = await new SelectionHistoryStore(directory).list();
     expect(records).toHaveLength(1); expect(records[0].visualDirection?.direction).toBe(plan().style.direction);
+    expect(records[0].siteStructure).toMatchObject({ entry: plan().composition, navigation: plan().navigation, views: [{ interaction: plan().taskArchitecture.taskViews[0].interaction }] });
     expect(records[0].motionDesign).toEqual({ primary: 'diagram-paths', secondary: [], trigger: 'load', orchestration: 'continuous', layout: 'split' });
     expect(JSON.stringify(records)).not.toContain(approved().developerPrompt);
   });
@@ -128,7 +129,20 @@ describe('reviewed design to runnable HTML', () => {
     expect(await new SelectionHistoryStore(directory).list()).toEqual([]);
   });
 
-  it('does not start HTML generation after planning fails', async () => {
+  it('uses an original implementation for an unselected brief after a malformed plan', async () => {
+    const directory = await root();
+    design.mockRejectedValue(new ApiError('方案格式错误', 502, 'MODEL_DESIGN_PLAN_INVALID'));
+    let context: any;
+    vi.stubGlobal('fetch', vi.fn(async (_url, init: RequestInit) => { context = JSON.parse(JSON.parse(String(init.body)).messages[1].content); return upstream(); }));
+    const result = await generateDemo(model, request, [], directory);
+    expect(result.status).toBe('ready');
+    expect(result.pagePlan?.assumptions.join('')).toContain('原始需求直接制作');
+    expect(context.availableCatalog).toEqual([]);
+    expect(context).not.toHaveProperty('approvedDesignPrompt');
+    expect(await new SelectionHistoryStore(directory).list()).toEqual([]);
+  });
+
+  it('does not start HTML generation after a substantive design review failure', async () => {
     const directory = await root(); const failure = new ApiError('设计未通过审查', 502, 'MODEL_DESIGN_REVIEW_FAILED');
     design.mockRejectedValue(failure); const fetcher = vi.fn(async () => upstream()); vi.stubGlobal('fetch', fetcher);
     await expect(generateDemo(model, request, [], directory)).rejects.toBe(failure);

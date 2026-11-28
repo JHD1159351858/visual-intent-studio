@@ -39,7 +39,7 @@ const designPlanSchema = z.object({
     palette: z.array(text(80)).min(1).max(8), typography: text(300),
     composition: text(500), surfaces: text(400), imagery: text(400), motion: text(400), differentiation: text(600),
   }).strict(),
-  assets: z.array(z.object({ name: text(120), acquisition: text(600), quality: text(500), fallback: text(500) }).strict()).max(10),
+  assets: z.array(z.object({ name: text(120), acquisition: text(600), quality: text(500), fallback: text(500), photoQuery: z.string().max(72).regex(/^[a-z]+(?:[ -][a-z]+){1,5}$/i).optional() }).strict()).max(10),
   searches: z.array(z.object({ query: text(160), purpose: text(300), layer: z.enum(['layout', 'surface', 'border', 'outer-glow', 'page-background', 'text', 'content']).optional() }).strict()).max(6),
   acceptance: z.array(text(500)).min(1).max(12),
 }).strict().refine(value => JSON.stringify(value).length <= 12000);

@@ -9,6 +9,7 @@ import DesignLibrary from './DesignLibrary';
 import PromptMessage, { PROMPT_PREFIX } from './PromptMessage';
 import type { ComponentImplementation, PageRecipe } from '../shared/design-library';
 import { acceptDemo, DEMO_STORAGE_KEY, demoNeedsRefresh, reconcileDemoSelections, restoreDemo, saveDemo, type SavedDemo } from './demo-session';
+import { inspectGeneratedPage } from './demo-render-check';
 import { CONVERSATIONS_KEY, createConversation, restoreConversations, saveConversations, updateConversation, type ConversationStore } from './conversations';
 import { applyPageRequirements, capturePromptResult, promptNeedsRefresh, promptReferenceCandidates, requirementsFingerprint } from './requirements';
 import { PageRequirementsForm, PageRequirementsSummary } from './PageRequirements';
@@ -230,7 +231,21 @@ export default function App() {
     const controller = new AbortController(); demoAbort.current = controller;
     setBusy(true); setDemoGenerating(true); setDemoStream(''); setDemoError(''); setDemoClarification(''); setDemoRetry(body);
     try {
-      const result = await api.demoStream({ ...body, conversationId: conversations.activeId }, content => { if (!controller.signal.aborted) setDemoStream(content); }, controller.signal);
+      const currentRequest = { ...body, conversationId: conversations.activeId };
+      const progress = (content: string) => { if (!controller.signal.aborted) setDemoStream(content); };
+      let result = await api.demoStream(currentRequest, progress, controller.signal);
+      if (result.status === 'ready') {
+        progress('正在用桌面和手机尺寸打开生成页面……');
+        const issues = await inspectGeneratedPage(result.html, controller.signal);
+        if (issues.length) {
+          progress('浏览器发现了显示问题，正在修复……');
+          result = await api.demoStream({ ...currentRequest, task: 'revise_demo', previous: result, changeRequest: '只修复实际浏览器发现的问题，保留原需求、页面风格和操作。' + issues.join('。') }, progress, controller.signal);
+          if (result.status === 'ready') {
+            const remaining = await inspectGeneratedPage(result.html, controller.signal);
+            if (remaining.length) throw new Error('修复后仍有页面问题。' + remaining.join('。'));
+          }
+        }
+      }
       if (controller.signal.aborted) return;
       const selections = result.status === 'ready' && body.task === 'revise_demo' ? reconcileDemoSelections(body.selections, result) : body.selections;
       if (result.status === 'needs_clarification') setDemoClarification(result.message);

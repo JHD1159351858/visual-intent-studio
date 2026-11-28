@@ -7,7 +7,7 @@ import { summarizeMotionBatch } from './motion-fingerprint.mjs';
 
 const runArgument = process.argv[2];
 if (!runArgument || runArgument.startsWith('--')) {
-  throw new Error('用法：node scripts/audit-demo-motion.mjs <generation-run-dir> [--case case-id] [--visual-review visual-review.json]');
+  throw new Error('用法：node scripts/audit-demo-motion.mjs <generation-run-dir> [--case case-id] [--visual-review visual-review.json] [--interaction-profile interaction-profile.json]');
 }
 const runDir = path.resolve(runArgument);
 const caseOption = process.argv.indexOf('--case');
@@ -23,6 +23,27 @@ const framesDir = path.join(evidenceDir, 'frames');
 await mkdir(framesDir, { recursive: true });
 
 const sha256 = value => createHash('sha256').update(value).digest('hex');
+const profileOption = process.argv.indexOf('--interaction-profile');
+let interactionProfiles = {}; let interactionProfileSource;
+if (profileOption >= 0) {
+  const argument = process.argv[profileOption + 1];
+  if (!argument || argument.startsWith('--')) throw new Error('Primary interaction profile path is missing.');
+  const source = await readFile(path.resolve(argument));
+  if (source.length > 65536) throw new Error('Primary interaction profile is too large.');
+  const profile = JSON.parse(source.toString('utf8'));
+  const selector = value => typeof value === 'string' && value.trim().length > 0 && value.length <= 300;
+  const knownKeys = (value, keys) => value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).every(key => keys.includes(key));
+  if (!knownKeys(profile, ['schemaVersion', 'cases']) || profile.schemaVersion !== 1 || !knownKeys(profile.cases, cases.map(item => item.id))) throw new Error('Invalid primary interaction profile.');
+  for (const entry of Object.values(profile.cases)) {
+    if (!knownKeys(entry, ['htmlSha256', 'description', 'prepare', 'trigger']) || !/^[a-f0-9]{64}$/.test(entry.htmlSha256 || '')
+      || typeof entry.description !== 'string' || !entry.description.trim() || entry.description.length > 500 || !selector(entry.trigger)
+      || !Array.isArray(entry.prepare) || entry.prepare.length > 8 || !entry.prepare.every(step => knownKeys(step, ['click', 'scrollY', 'waitMs'])
+        && (selector(step.click) && step.scrollY === undefined || step.click === undefined && Number.isFinite(step.scrollY) && step.scrollY >= 0 && step.scrollY <= 100000)
+        && (step.waitMs === undefined || Number.isInteger(step.waitMs) && step.waitMs >= 0 && step.waitMs <= 2000))) throw new Error('Invalid primary interaction profile case.');
+  }
+  interactionProfiles = profile.cases;
+  interactionProfileSource = { path: path.resolve(argument), sha256: sha256(source) };
+}
 const reviewOption = process.argv.indexOf('--visual-review');
 let visualReview; let visualReviewSource;
 if (reviewOption >= 0) {
@@ -220,10 +241,31 @@ async function triggerSafeAction(page) {
   return null;
 }
 
-async function motionAfterInteraction(page, caseId, label) {
+async function profileClick(page, selector) {
+  const control = page.locator(selector);
+  if (await control.count() !== 1) throw new Error('Primary interaction selector must identify one control.');
+  await control.click({ timeout: 2000 });
+}
+
+async function prepareInteraction(page, profile) {
+  for (const step of profile?.prepare || []) {
+    if (step.click) await profileClick(page, step.click);
+    else await page.evaluate(y => window.scrollTo({ top: y, behavior: 'instant' }), step.scrollY);
+    if (step.waitMs) await page.waitForTimeout(step.waitMs);
+  }
+}
+
+async function triggerInteraction(page, profile) {
+  if (!profile) return triggerSafeAction(page);
+  await profileClick(page, profile.trigger);
+  return 'button';
+}
+
+async function motionAfterInteraction(page, caseId, label, profile) {
+  await prepareInteraction(page, profile);
   const state = () => page.evaluate(() => JSON.stringify({ html: document.body.innerHTML, inputs: [...document.querySelectorAll('input,select,textarea')].map(input => [input.value, input.checked, input.selectedIndex]) }));
   const before = await state();
-  const control = await triggerSafeAction(page);
+  const control = await triggerInteraction(page, profile);
   if (!control) return { status: 'not_exercised', coverage: null, control: null, activeCssAnimations: 0 };
   const frames = []; let activeCssAnimations = 0;
   for (const [index, wait] of [[0, 0], [1, 120], [2, 350], [3, 550]]) {
@@ -242,7 +284,7 @@ async function motionAfterInteraction(page, caseId, label) {
   return { status: !exercised ? 'not_exercised' : coverage !== null && coverage <= 0.01 && activeCssAnimations === 0 ? 'pass' : 'fail', coverage, control, stateChanged: changed, activeCssAnimations };
 }
 
-async function pauseMotion(page, caseId) {
+async function pauseMotion(page, caseId, profile) {
   // Earlier generic actions may leave a dialog over the pause control.
   await page.reload({ waitUntil: 'domcontentloaded', timeout: 15000 });
   await page.waitForTimeout(500);
@@ -257,11 +299,11 @@ async function pauseMotion(page, caseId) {
   await capture(page, caseId, 'pause-1', frames);
   const coverage = (await dynamicMask(frames))?.coverage ?? null;
   const idle = { status: coverage !== null && coverage <= 0.01 ? 'pass' : 'fail', coverage };
-  const afterInteraction = await motionAfterInteraction(page, caseId, 'pause');
+  const afterInteraction = await motionAfterInteraction(page, caseId, 'pause', profile);
   return { status: idle.status === 'fail' || afterInteraction.status === 'fail' ? 'fail' : afterInteraction.status, coverage, idle, afterInteraction };
 }
 
-async function reducedMotionCheck(htmlPath, caseId) {
+async function reducedMotionCheck(htmlPath, caseId, profile) {
   const errors = [];
   const externalRequests = [];
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' });
@@ -274,7 +316,7 @@ async function reducedMotionCheck(htmlPath, caseId) {
     await capture(page, caseId, 'reduced-1', frames);
     const coverage = (await dynamicMask(frames))?.coverage ?? null;
     const idle = { status: coverage !== null && coverage <= 0.01 ? 'pass' : 'fail', coverage };
-    const afterInteraction = await motionAfterInteraction(page, caseId, 'reduced');
+    const afterInteraction = await motionAfterInteraction(page, caseId, 'reduced', profile);
     return {
       status: idle.status === 'fail' || afterInteraction.status === 'fail' || errors.length || externalRequests.length ? 'fail' : afterInteraction.status,
       coverage,
@@ -288,7 +330,7 @@ async function reducedMotionCheck(htmlPath, caseId) {
   }
 }
 
-async function auditCase(item, htmlPath) {
+async function auditCase(item, htmlPath, profile) {
   const errors = [];
   const externalRequests = [];
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, reducedMotion: 'no-preference' });
@@ -324,9 +366,10 @@ async function auditCase(item, htmlPath) {
     animationEvidence.push(...await animationSnapshot(page));
     const scrollMask = await dynamicMask(scrollFrames);
 
+    await prepareInteraction(page, profile);
     const actionFrames = [];
     await capture(page, item.id, 'action-0', actionFrames);
-    const action = await triggerSafeAction(page);
+    const action = await triggerInteraction(page, profile);
     if (action) {
       await page.waitForTimeout(150);
       await capture(page, item.id, 'action-1', actionFrames);
@@ -358,8 +401,8 @@ async function auditCase(item, htmlPath) {
     if (actionMask?.meaningful && triggers.includes('action')) channels.push('action-state');
     const lateLoadCoverage = (await dynamicMask(loadFrames.slice(-2)))?.coverage || 0;
     const looping = animationEvidence.some(animation => animation.iterations === Infinity) || lateLoadCoverage >= 0.01;
-    const pause = await pauseMotion(page, item.id);
-    const reducedMotion = await reducedMotionCheck(htmlPath, item.id);
+    const pause = await pauseMotion(page, item.id, profile);
+    const reducedMotion = await reducedMotionCheck(htmlPath, item.id, profile);
     const reasons = [];
     let status = 'observed';
     if (!combinedMask || coverage < 0.05 || triggers.length === 0 || channels.length === 0) {
@@ -381,6 +424,7 @@ async function auditCase(item, htmlPath) {
       id: item.id,
       status,
       reasons,
+      ...(profile ? { primaryInteraction: { ...profile, source: interactionProfileSource } } : {}),
       fingerprint: {
         status,
         dominantTrigger,
@@ -424,7 +468,11 @@ try {
     const selected = await selectHtmlSource(item, generationResult).catch(() => ({ path: path.resolve(runDir, generationResult.htmlFile), htmlSource: { kind: 'original', repairRequested: useRepairs, validRepairFound: false } }));
     const htmlSha256 = await readFile(selected.path).then(sha256).catch(() => null);
     capturedFrames.set(item.id, []);
-    const rawAudit = await auditCase(item, selected.path).catch(error => ({
+    const rawAudit = await (async () => {
+      const profile = interactionProfiles[item.id];
+      if (profile && profile.htmlSha256 !== htmlSha256) throw new Error('Primary interaction profile HTML hash does not match the selected page.');
+      return auditCase(item, selected.path, profile);
+    })().catch(error => ({
       id: item.id,
       status: 'failed',
       reasons: ['浏览器审计未完成'],
@@ -455,6 +503,7 @@ const report = {
   renderedPageVerified: batch.passed,
   metric: 'visually reviewed pages participating in at least one duplicate dominant mechanism/trajectory/orchestration relationship / all 16 planned pages; palette, copy and position changes do not establish diversity',
   ...(visualReviewSource ? { visualReviewSource } : {}),
+  ...(interactionProfileSource ? { interactionProfileSource } : {}),
   rates: {
     originalGeneration: { passed: originalGenerated, total: cases.length, rate: originalGenerated / cases.length },
     postRepairAudit: { passed: auditPassed, total: cases.length, rate: completeAudit ? auditPassed / cases.length : null, repairedSelected },

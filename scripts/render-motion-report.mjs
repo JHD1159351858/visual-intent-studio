@@ -63,20 +63,21 @@ async function repairVersions(item, original) {
   const directory = 'repairs/' + item.id;
   const directories = await readdir(path.join(run, directory), { withFileTypes: true }).catch(() => []);
   const attempts = directories.filter(entry => entry.isDirectory() && /^[1-9]\d*$/.test(entry.name) && Number.isSafeInteger(Number(entry.name))).map(entry => Number(entry.name)).sort((a, b) => b - a);
-  let latest = null; let validCount = 0;
+  let latest = null; let validCount = 0; const records = [];
   for (const attempt of attempts) {
     const base = directory + '/' + attempt + '/';
     const metadata = (await json(base + 'metadata.json'))?.data;
     const result = (await json(base + 'result.json'))?.data;
     const source = await file(base + 'result.html');
     const digest = metadata?.source?.digest || metadata?.sourceDigest;
+    records.push({ attempt, status: text(metadata?.status, 30), kind: metadata?.source?.kind === 'manual' ? 'manual' : 'model', metadata: base + 'metadata.json', htmlSha256: source ? hash(source.bytes) : null });
     if (!original || metadata?.status !== 'succeeded' || metadata?.caseId !== item.id || metadata?.attempt !== attempt || !/^[a-f0-9]{64}$/i.test(digest || '') || metadata.originalHtmlSha256 !== original.sha256 || !source || metadata.resultHtmlSha256 !== hash(source.bytes) || result?.status !== 'ready' || result.htmlFile !== 'result.html') continue;
     const candidate = await preview(source, 'repair', { attempt, sourceDigest: digest, manual: metadata.source?.kind === 'manual' });
     if (!candidate) continue;
     validCount += 1;
     latest ??= candidate;
   }
-  return { attempts: attempts.length, validCount, latest };
+  return { attempts: attempts.length, validCount, latest, records };
 }
 
 function sourceMatches(source, variant) {
@@ -107,6 +108,7 @@ async function browserEvidence(item, variant) {
   const status = ['observed', 'failed', 'unknown'].includes(data.status) ? data.status : 'unknown';
   return {
     status, note: status === 'observed' ? '已有自动浏览器记录，仍需实际视觉复核' : status === 'failed' ? '浏览器检查失败' : '浏览器证据不完整',
+    reasons: Array.isArray(data.reasons) ? data.reasons.slice(0, 8).map(reason => text(reason, 300)) : [],
     pause: ['pass', 'fail', 'missing'].includes(data.pause?.status) ? data.pause.status : 'unknown',
     reduced: ['pass', 'fail', 'missing'].includes(data.reducedMotion?.status) ? data.reducedMotion.status : 'unknown',
     runtimeErrors: Array.isArray(data.runtime?.errors) ? data.runtime.errors.length : null,
@@ -131,8 +133,25 @@ for (const item of cases) {
     firstStatus, firstError: code(first?.errorCode || (firstStatus === 'failed' && (result.attempt ?? 1) === 1 ? result.errorCode : '')),
     generationStatus: validStatus(result.status), generationAttempt: Number.isInteger(result.attempt) ? result.attempt : null, errorCode: code(result.errorCode),
     repairCount: repairs.attempts, validRepairCount: repairs.validCount, variants,
+    provenance: { sourceCommit: text(result.sourceCommit, 80) || null, sourceDigest: text(result.sourceDigest, 64) || null, import: result.provenance?.kind === 'model-generation-retry' ? { kind: result.provenance.kind, sourceRun: text(result.provenance.sourceRun, 200), sourceAttempt: result.provenance.sourceAttempt, recoverySelected: false } : null,
+      previousAttempts: previous.map(attempt => ({ attempt: attempt.attempt, status: validStatus(attempt.status), errorCode: code(attempt.errorCode) })), repairAttempts: repairs.records },
   });
 }
+
+const selected = rows.map(row => row.variants.at(-1));
+const sourceSummary = {
+  schemaVersion: 1, sourceGenerationUpdatedAt: generation?.data?.updatedAt || null, boundary: 'Source provenance only. Generation, retry and repair success do not establish visual acceptance or repetition rate.',
+  counts: { planned: 16, firstAttemptGenerated: rows.filter(row => row.firstStatus === 'generated').length, firstAttemptFailed: rows.filter(row => row.firstStatus === 'failed').length,
+    eventualGeneratedOriginals: rows.filter(row => row.generationStatus === 'generated').length, originalsGeneratedAfterRetry: rows.filter(row => row.generationStatus === 'generated' && row.generationAttempt > 1).length,
+    selectedOriginals: selected.filter(variant => variant?.kind === 'original').length, selectedModelRepairs: selected.filter(variant => variant?.kind === 'repair' && !variant.manual).length, selectedManualRepairs: selected.filter(variant => variant?.kind === 'repair' && variant.manual).length, selectedRecovery: 0 },
+  cases: rows.map(row => ({ id: row.id, firstAttemptStatus: row.firstStatus, firstAttemptError: row.firstError, generationStatus: row.generationStatus, generationAttempt: row.generationAttempt, ...row.provenance,
+    variants: row.variants.map(variant => ({ kind: variant.kind === 'repair' ? variant.manual ? 'manual-repair' : 'model-repair' : 'model-generation', attempt: variant.attempt, htmlFile: variant.file.label, htmlSha256: variant.sha256, sourceDigest: variant.sourceDigest || row.provenance.sourceDigest, selected: variant === row.variants.at(-1), browserStatus: variant.browser.status })) })),
+  preservedUnselectedRecovery: (await Promise.all(cases.map(async item => {
+    const record = await json('recovery/' + item.id + '/recovery.json');
+    return record ? { id: item.id, kind: 'model-recovery', status: text(record.data.status, 30), selected: false, provenanceFile: record.path, htmlSha256: text(record.data.htmlSha256, 64) } : null;
+  }))).filter(Boolean),
+};
+await writeFile(path.join(run, 'source-samples.json'), JSON.stringify(sourceSummary, null, 2));
 
 async function summarize(folder, latest) {
   const source = reports.get(folder);
@@ -166,7 +185,8 @@ async function summarize(folder, latest) {
 }
 const report = {
   run: path.basename(run), builtAt: new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Shanghai' }).format(new Date()),
-  generationReportAvailable: !!generation, generationLink: safeLink(generation), rows,
+  generationReportAvailable: !!generation, generationLink: safeLink(generation), rows, sourceCounts: sourceSummary.counts, sourceLink: { label: 'source-samples.json', href: 'source-samples.json' },
+  unresolved: rows.filter(row => row.variants.at(-1)?.browser.status !== 'observed').map(row => ({ title: row.title, status: row.variants.at(-1)?.browser.status || 'unknown', reasons: row.variants.at(-1)?.browser.reasons || [] })),
   originalBatch: await summarize('motion-evidence', false),
   latestBatch: await summarize(reports.get('motion-evidence-repairs') ? 'motion-evidence-repairs' : 'motion-evidence', true),
 };
@@ -196,10 +216,14 @@ function browserApp() {
   set('available-count', previewable + ' / 16');
   set('browser-count', observed + ' / 16');
   set('repeat-rate', report.latestBatch.rate === null ? '待逐项视觉复核' : rateText(report.latestBatch.rate));
+  set('quality-note', '这是旧16项历史样本，尚未获得用户本轮整站四轴验收认可。初次生成成功' + report.sourceCounts.firstAttemptGenerated + '/16，重试后可预览' + report.sourceCounts.eventualGeneratedOriginals + '/16；当前' + report.sourceCounts.selectedManualRepairs + '项默认使用人工修订。'
+    + (report.unresolved.length ? ' 未通过或未判定：' + report.unresolved.map(item => item.title + '（' + status(item.status) + '：' + (item.reasons.join('；') || '缺少当前版本的完整证据') + '）').join('、') + '。' : '')
+    + ' 30%实际重复率目标尚未证实；已有局部对比保留为历史证据，不能替代当前整站验收。');
   set('batch-note', '原件实际重复率：' + rateText(report.originalBatch.rate) + '；当前有效版本实际重复率：' + rateText(report.latestBatch.rate)
-    + '。自动相似候选率：' + rateText(report.latestBatch.candidateRate) + '（仅筛查，不能视为实际重复率）。完整16项与120组逐对视觉复核前保持未知，目标≤30%；任一失败或未知均不能宣称整体验收通过。');
+    + '。自动相似候选率：' + rateText(report.latestBatch.candidateRate) + '（仅筛查，不能视为实际重复率）。完整16项与120组逐对视觉复核前保持未知，目标≤30%；任一失败或未知均不能宣称整体验收通过。'
+    + ' 当前页面来源：生成原件' + report.sourceCounts.selectedOriginals + '项（其中包含生成重试）；模型修订' + report.sourceCounts.selectedModelRepairs + '项；人工修订' + report.sourceCounts.selectedManualRepairs + '项。原始失败与未选用的模型补救版本均保留。');
   if (!report.generationReportAvailable) set('batch-note', '生成报告缺失或无法读取，各项按现有证据展示；重复率待完整实测。');
-  links($('batch-links'), [report.generationLink, report.originalBatch.link, report.latestBatch.link, report.originalBatch.proofLink, report.latestBatch.proofLink].filter((entry, index, all) => entry && all.findIndex(other => other?.href === entry.href) === index));
+  links($('batch-links'), [report.generationLink, report.sourceLink, report.originalBatch.link, report.latestBatch.link, report.originalBatch.proofLink, report.latestBatch.proofLink].filter((entry, index, all) => entry && all.findIndex(other => other?.href === entry.href) === index));
   let selectedId = decodeURIComponent(location.hash.slice(1));
   if (!byId.has(selectedId)) selectedId = report.rows.find(row => row.variants.length)?.id || report.rows[0].id;
   let selectedVariant = 0;
@@ -265,8 +289,8 @@ const html = [
   '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; frame-src \'self\' about:; img-src data:; connect-src \'none\'; object-src \'none\'; base-uri \'none\'; form-action \'none\'">',
   '<title>动效批测成果 · 16项</title><style>' + css + '</style></head><body>',
   '<header><h1>动效批测成果</h1><p class="muted">16项固定需求的生成、修订与浏览器证据</p><p class="muted" id="snapshot"></p></header>',
-  '<section class="summary" aria-label="批次摘要"><div class="stat"><span>初次生成 · 固定16项</span><strong id="original-count"></strong></div><div class="stat"><span>当前可预览页面</span><strong id="available-count"></strong></div><div class="stat"><span>当前版本已有浏览器记录</span><strong id="browser-count"></strong></div><div class="stat"><span>实际重复率 · 参与重复的页面 / 16</span><strong id="repeat-rate"></strong></div></section>',
-  '<section class="batch"><p class="muted" id="batch-note"></p><div class="links" id="batch-links"></div></section>',
+  '<section class="summary" aria-label="批次摘要"><div class="stat"><span>初次生成 · 固定16项</span><strong id="original-count"></strong></div><div class="stat"><span>当前可预览页面</span><strong id="available-count"></strong></div><div class="stat"><span>当前自动检查状态通过</span><strong id="browser-count"></strong></div><div class="stat"><span>实际重复率 · 参与重复的页面 / 16</span><strong id="repeat-rate"></strong></div></section>',
+  '<section class="batch"><p id="quality-note"></p><p class="muted" id="batch-note"></p><div class="links" id="batch-links"></div></section>',
   '<main class="workspace"><aside class="list-panel"><div class="list-heading">案例与原始状态</div><div class="case-list" id="case-list"></div></aside><section class="preview-panel"><div class="preview-head"><h2 id="case-title"></h2><p class="brief" id="case-brief"></p><p class="outcome" id="case-outcome"></p></div>',
   '<div class="toolbar"><label for="variant">预览版本</label><select id="variant" aria-label="预览版本"></select><label for="preview-width">画布</label><select id="preview-width" aria-label="预览画布"><option value="auto">适应窗口</option><option value="1440">桌面 1440</option><option value="390">手机 390</option></select><button type="button" id="reload">重新载入</button></div>',
   '<p class="version" id="version-note"></p><p class="browser-detail" id="browser-detail"></p><div class="links evidence" id="evidence-links"></div><div class="viewport"><iframe id="preview" title="所选页面的隔离交互预览" sandbox="allow-scripts"></iframe></div></section></main>',

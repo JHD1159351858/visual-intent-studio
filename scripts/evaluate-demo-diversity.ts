@@ -53,6 +53,9 @@ const relevantSourceFiles = [
   'scripts/evaluate-demo-diversity.ts',
   'scripts/source-fingerprint.ts',
   'server/demo.ts',
+  'server/demo-photos.ts',
+  'server/public-photo.ts',
+  'shared/demo-photos.ts',
   'server/design-prompt.ts',
   'server/design-planning.ts',
   'server/deepseek.ts',
@@ -69,7 +72,7 @@ const relevantSourceFiles = [
   'shared/motion.ts',
   'shared/types.ts',
 ] as const;
-const sourceFingerprint = await fingerprintSources(relevantSourceFiles, ['skills/frontend-design', 'skills/motion-design']);
+const sourceFingerprint = await fingerprintSources(relevantSourceFiles, ['skills/frontend-design', 'skills/motion-design', 'design-library/visual-assets']);
 
 const configuredModel = modelFromEnvironment();
 if (configuredModel?.provider !== 'deepseek') {
