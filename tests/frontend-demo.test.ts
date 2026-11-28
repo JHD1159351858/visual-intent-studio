@@ -57,6 +57,25 @@ it('restores only successful pages belonging to the current draft and increments
   expect(acceptDemo(saved, { ...result, html: result.html.replace('开始', '打开工具') }, source)?.version).toBe(2);
 });
 
+it('restores an outdated page only within its stable conversation identity', () => {
+  const original = { ...source, conversationId: 'conversation-one' };
+  const saved = acceptDemo(null, result, original)!;
+  const edited = { ...original, brief: '改成课程资料与练习网站' };
+  const restored = restoreDemo(JSON.stringify(saved), edited);
+  expect(restored?.result).toEqual(result);
+  expect(restored?.conversationId).toBe(original.conversationId);
+  expect(demoNeedsRefresh(restored, edited)).toBe(true);
+  expect(restoreDemo(JSON.stringify(saved), { ...original, conversationId: 'conversation-two' })).toBeNull();
+  expect(acceptDemo(saved, result, { ...original, conversationId: 'conversation-two' })?.version).toBe(1);
+});
+
+it('binds legacy pages only after their original source matches the target conversation', () => {
+  const saved = acceptDemo(null, result, source)!;
+  const target = { ...source, conversationId: 'legacy-conversation' };
+  expect(restoreDemo(JSON.stringify(saved), target)?.conversationId).toBe(target.conversationId);
+  expect(restoreDemo(JSON.stringify(saved), { ...target, brief: '不相关的网站' })).toBeNull();
+});
+
 it('reports browser storage failure without claiming the generated page was persisted', () => {
   const saved = acceptDemo(null, result, source)!;
   const storage = { setItem: vi.fn(() => { throw new Error('quota'); }), removeItem: vi.fn() };

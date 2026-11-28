@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { DemoResult } from '../shared/types';
-import { acceptDemo } from '../src/demo-session';
+import { acceptDemo, demoNeedsRefresh } from '../src/demo-session';
 import { createSession } from '../src/session';
+import { applyPageRequirements } from '../src/requirements';
 import { CONVERSATIONS_KEY, createConversation, restoreConversations, saveConversations, updateConversation } from '../src/conversations';
 
 const draft = { ...createSession(), brief: '做一个作品集', messages: [{ role: 'user' as const, content: '保留作品列表' }] };
@@ -14,6 +15,17 @@ describe('browser conversation history', () => {
     expect(store.items).toHaveLength(1);
     expect(store.activeId).toBe(store.items[0].id);
     expect(store.items[0]).toMatchObject({ title: draft.brief, draft, input: '', demo });
+  });
+
+  it.each([null, '{broken'])('recovers a matching bound fallback under its original conversation identity: %s', value => {
+    const conversationId = 'saved-conversation';
+    const boundDemo = acceptDemo(null, result, { ...draft, conversationId })!;
+    const restored = restoreConversations(value, draft, boundDemo);
+    expect(restored.activeId).toBe(conversationId);
+    expect(restored.items[0]).toMatchObject({ id: conversationId, draft, demo: boundDemo });
+    const unrelated = restoreConversations(value, { ...draft, brief: '不相关的教学网站' }, boundDemo);
+    expect(unrelated.activeId).not.toBe(conversationId);
+    expect(unrelated.items[0].demo).toBeNull();
   });
 
   it('creates independent empty conversations with useful short titles', () => {
@@ -49,6 +61,27 @@ describe('browser conversation history', () => {
     expect(saveConversations({ setItem: (savedKey, savedValue) => { key = savedKey; value = savedValue; } }, store)).toBe(true);
     expect(key).toBe(CONVERSATIONS_KEY);
     expect(restoreConversations(value, createSession(), null)).toEqual(store);
+  });
+
+  it('preserves the last generated page after the same conversation changes its page goal and reloads', () => {
+    const item = createConversation(draft, '', demo);
+    const changed = applyPageRequirements(item.draft, '改成课程学习与练习网站', { audience: '学生', features: ['阅读', '练习'], visualStyle: '清楚', motion: 'expressive', constraints: '' });
+    const updated = updateConversation({ activeId: item.id, items: [item] }, item.id, changed, '尚未发送', item.demo);
+    const restored = restoreConversations(JSON.stringify(updated), createSession(), null).items[0];
+    expect(restored.demo?.result).toEqual(result);
+    expect(restored.demo?.conversationId).toBe(item.id);
+    expect(demoNeedsRefresh(restored.demo, restored.draft)).toBe(true);
+    expect(restored.input).toBe('尚未发送');
+  });
+
+  it('does not restore a different conversation page even when their briefs are identical', () => {
+    const first = createConversation(draft, '', demo);
+    const second = createConversation(draft);
+    const mixed = { ...second, demo: first.demo };
+    const restored = restoreConversations(JSON.stringify({ activeId: second.id, items: [first, mixed] }), createSession(), null);
+    expect(restored.items[0].demo?.result).toEqual(result);
+    expect(restored.items[1].demo).toBeNull();
+    expect(updateConversation(restored, second.id, draft, '', first.demo).items[1].demo).toBeNull();
   });
 
   it('rejects demos from another draft on restore and legacy migration', () => {

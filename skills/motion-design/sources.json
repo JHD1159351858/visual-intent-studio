@@ -1,0 +1,69 @@
+{
+  "schemaVersion": 1,
+  "name": "motion-design",
+  "authoredOn": "2026-11-17",
+  "provenance": "本目录为针对真实网站任务原创编写的中文方法与运行约定；未复制第三方 skill 正文、代码、模板、媒体或视频制作协议。",
+  "licenseBoundary": "资源的项目授权与第三方运行库、素材许可分别处理；本文件不替第三方授予许可，不声明已安装或运行任何可选库。",
+  "methods": [
+    { "id": "scroll-scenes", "path": "references/scroll-scenes.md" },
+    { "id": "spatial-scenes", "path": "references/spatial-scenes.md" },
+    { "id": "procedural-fields", "path": "references/procedural-fields.md" },
+    { "id": "diagram-paths", "path": "references/diagram-paths.md" },
+    { "id": "image-compositing", "path": "references/image-compositing.md" },
+    { "id": "kinetic-type", "path": "references/kinetic-type.md" },
+    { "id": "material-light", "path": "references/material-light.md" },
+    { "id": "state-transitions", "path": "references/state-transitions.md" },
+    { "id": "audio-sync", "path": "references/audio-sync.md" },
+    { "id": "data-motion", "path": "references/data-motion.md" }
+  ],
+  "references": [
+    {
+      "title": "GSAP matchMedia",
+      "url": "https://gsap.com/docs/v3/GSAP/gsap.matchMedia()/",
+      "checkedOn": "2026-11-17",
+      "use": "核对媒体条件变化时重建及清理动画的能力；作为生产可选路径的接口依据。"
+    },
+    {
+      "title": "GSAP context",
+      "url": "https://gsap.com/docs/v3/GSAP/gsap.context()/",
+      "checkedOn": "2026-11-17",
+      "use": "核对动画作用域和恢复清理能力；不复制官方示例。"
+    },
+    {
+      "title": "MDN requestAnimationFrame",
+      "url": "https://developer.mozilla.org/en-US/docs/Web/API/Window/requestAnimationFrame",
+      "checkedOn": "2026-11-17",
+      "use": "核对时间戳驱动的绘制循环与刷新时序，避免按帧数推进造成速度差异。"
+    },
+    {
+      "title": "MDN prefers-reduced-motion",
+      "url": "https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/At-rules/@media/prefers-reduced-motion",
+      "checkedOn": "2026-11-17",
+      "use": "核对用户减少动态偏好的识别方式，静态替代和任务状态由本项目方法定义。"
+    },
+    {
+      "title": "Motion layout animation",
+      "url": "https://motion.dev/docs/react-layout-animations",
+      "checkedOn": "2026-11-17",
+      "use": "核对生产可选的布局变化与共享元素过渡能力；不要求离线页面依赖该库。"
+    },
+    {
+      "title": "Motion scroll",
+      "url": "https://motion.dev/docs/scroll",
+      "checkedOn": "2026-11-17",
+      "use": "核对滚动进度联动与进入视口触发的区别，作为生产可选编排路径。"
+    },
+    {
+      "title": "GSAP Standard License",
+      "url": "https://gsap.com/community/standard-license/",
+      "checkedOn": "2026-11-17",
+      "use": "第三方软件采用其专用许可；部署或新增可视化动画编辑能力时按实际用途核对，不视为通用开源授权。"
+    }
+  ],
+  "localSkillReview": [
+    { "name": "frontend-design", "use": "主题与整页视觉语言的设计原则", "copyStatus": "仅调研，未复制原文或模板", "localLicenseObservation": "所查技能目录未见独立许可证，未推断其上游授权" },
+    { "name": "gpt-taste", "use": "滚动、叠放与视差机制的分类线索", "copyStatus": "仅调研，未复制原文；不采用模拟随机选择、固定页面结构及数量配额", "localLicenseObservation": "所查技能目录未见独立许可证，未推断其上游授权" },
+    { "name": "algorithmic-art", "use": "场、噪声、轨迹和可复现参数的分类线索", "copyStatus": "仅调研，未复制原文、代码、品牌模板或艺术宣言流程", "localLicenseObservation": "本机该技能附有 Apache-2.0 LICENSE.txt；本目录未复制其受许可内容" },
+    { "name": "HyperFrames gsap", "use": "动画编排与生命周期的通用线索", "copyStatus": "仅调研，未复制原文、示例或视频时间轴协议", "localLicenseObservation": "技能资源与 GSAP 软件许可分别核对，未推断插件包授权" }
+  ]
+}

@@ -39,6 +39,14 @@ describe('DeepSeek direct streaming', () => {
     await deepseekAnswer({ ...config, baseUrl: 'https://api.deepseek.com/v1/chat/completions/' }, 'JSON', '资料');
     expect(fetch.mock.calls[0]?.[0]).toBe('https://api.deepseek.com/v1/chat/completions');
   });
+  it.each(['enabled', 'disabled'] as const)('keeps strict JSON output while selecting %s reasoning for a bounded stage', async thinking => {
+    const fetch = vi.fn(async () => stream(complete())); vi.stubGlobal('fetch', fetch);
+    await deepseekAnswer(config, 'JSON', '资料', { thinking, reasoningEffort: 'low' });
+    const body = JSON.parse(String((fetch.mock.calls[0] as unknown as [string, RequestInit])[1].body));
+    expect(body).toMatchObject({ thinking: { type: thinking }, max_tokens: 32768, response_format: { type: 'json_object' } });
+    if (thinking === 'enabled') { expect(body.reasoning_effort).toBe('low'); expect(body).not.toHaveProperty('temperature'); }
+    else { expect(body).not.toHaveProperty('reasoning_effort'); expect(body.temperature).toBe(0.2); }
+  });
   it('streams cumulative answer content while never displaying reasoning', async () => {
     const onText = vi.fn();
     vi.stubGlobal('fetch', vi.fn(async () => stream(delta(null, 'private-thought') + delta('{"message":', 'private-thought') + delta('"完成"}') + finish() + done)));

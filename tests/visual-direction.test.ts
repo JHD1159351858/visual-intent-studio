@@ -15,7 +15,7 @@ const style = () => ({
 const plan = () => ({
   subject: '化学', userTask: '理解条件变化与反应现象的关系',
   taskArchitecture: { learningActions: ['调整条件并比较现象'], structureCandidates: ['实验与阅读共享工作区'], chosenStructure: '实验与阅读共享工作区', choiceReason: '观察需要保留当前条件上下文', taskViews: [{ name: '条件实验', task: '比较条件与现象', workspace: '条件控制、现象和解释就近组织', interaction: '调整条件并观察', motion: '实验状态变化明显', support: '解释按当前条件展开' }] },
-  concept: '编辑式实验笔记', composition: '实验与阅读按任务组织', primaryVisual: { subject: '反应示意', visibleScale: '按工作区安排', material: '可信线稿', motion: '线条随实验步骤展开' },
+  concept: '编辑式实验笔记', composition: '实验与阅读按任务组织', motionDesign: { primary: 'diagram-paths' as const, secondary: [], trigger: 'action' as const, orchestration: 'reactive' as const, layout: 'flow' as const, rationale: '按任务关系描绘与联动，正文保持稳定' }, primaryVisual: { subject: '反应示意', visibleScale: '按工作区安排', material: '可信线稿', motion: '线条随实验步骤展开' },
   navigation: '实验与笔记入口清楚', readingArea: '解释与输入稳定可读', style: style(), assets: [], searches: [], acceptance: ['整页使用同一视觉方向，实验反馈与阅读互不干扰'],
 });
 

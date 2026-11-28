@@ -8,7 +8,8 @@ export interface ConversationStore { activeId: string; items: Conversation[] }
 const conversationTitle = (draft: Session, input: string) => Array.from((draft.brief.trim() || draft.messages.find(message => message.role === 'user')?.content.trim() || input.trim() || '新对话').replace(/\s+/g, ' ')).slice(0, 24).join('');
 
 export function createConversation(draft: Session = createSession(), input = '', demo: SavedDemo | null = null): Conversation {
-  return { id: crypto.randomUUID(), title: conversationTitle(draft, input), updatedAt: new Date().toISOString(), draft, input, demo: restoreDemo(JSON.stringify(demo), draft) };
+  const id = crypto.randomUUID();
+  return { id, title: conversationTitle(draft, input), updatedAt: new Date().toISOString(), draft, input, demo: restoreDemo(JSON.stringify(demo), { ...draft, conversationId: id }) };
 }
 
 function restoreConversation(value: unknown): Conversation | null {
@@ -17,7 +18,7 @@ function restoreConversation(value: unknown): Conversation | null {
   if (typeof item.id !== 'string' || !item.id || typeof item.title !== 'string' || typeof item.updatedAt !== 'string' || typeof item.input !== 'string' || !item.draft) return null;
   const draft = restoreSession(JSON.stringify(item.draft));
   if (draft.brief !== item.draft.brief || draft.stage !== item.draft.stage || JSON.stringify(draft.messages) !== JSON.stringify(item.draft.messages) || JSON.stringify(draft.selections) !== JSON.stringify(item.draft.selections)) return null;
-  return { id: item.id, title: item.title, updatedAt: item.updatedAt, draft, input: item.input, demo: restoreDemo(JSON.stringify(item.demo), draft) };
+  return { id: item.id, title: item.title, updatedAt: item.updatedAt, draft, input: item.input, demo: restoreDemo(JSON.stringify(item.demo), { ...draft, conversationId: item.id }) };
 }
 
 export function restoreConversations(value: string | null, fallback: Session, fallbackDemo: SavedDemo | null): ConversationStore {
@@ -28,12 +29,15 @@ export function restoreConversations(value: string | null, fallback: Session, fa
       if (items.length) return { activeId: items.some((item: Conversation) => item.id === parsed.activeId) ? parsed.activeId : items[0].id, items };
     }
   } catch { /* Use the previous draft if no valid conversation history is available. */ }
-  const item = createConversation(fallback, '', fallbackDemo);
+  const matchingDemo = restoreDemo(JSON.stringify(fallbackDemo), fallback);
+  const item = matchingDemo?.conversationId
+    ? { id: matchingDemo.conversationId, title: conversationTitle(fallback, ''), updatedAt: new Date().toISOString(), draft: fallback, input: '', demo: matchingDemo }
+    : createConversation(fallback, '', matchingDemo);
   return { activeId: item.id, items: [item] };
 }
 
 export function updateConversation(store: ConversationStore, id: string, draft: Session, input: string, demo: SavedDemo | null): ConversationStore {
-  return { ...store, items: store.items.map(item => item.id === id ? { ...item, title: conversationTitle(draft, input), updatedAt: new Date().toISOString(), draft, input, demo } : item) };
+  return { ...store, items: store.items.map(item => item.id === id ? { ...item, title: conversationTitle(draft, input), updatedAt: new Date().toISOString(), draft, input, demo: restoreDemo(JSON.stringify(demo), { ...draft, conversationId: id }) } : item) };
 }
 
 export function saveConversations(storage: Pick<Storage, 'setItem'>, store: ConversationStore): boolean {

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { Server } from 'node:http';
 import { createApp } from '../server/app';
+import { demoRequestSchema } from '../server/demo';
 import type { CozeConfig } from '../server/coze';
 import type { ModelConfig } from '../server/model';
 import type { CatalogEntry, DemoRequest, DemoResult } from '../shared/types';
@@ -42,6 +43,28 @@ async function start(model: ModelConfig | null = config, catalog: CatalogEntry[]
 }
 
 describe('generated HTML demo stream', () => {
+  it('preserves the conversation identity through demo request validation', () => {
+    expect(demoRequestSchema.parse({ ...request, conversationId: 'same-brief-new-page' }).conversationId).toBe('same-brief-new-page');
+  });
+  it.each(['coze', 'compatible'] as const)('sends the effective motion intent to %s HTML generation and scoped revisions', async provider => {
+    const model: ModelConfig = provider === 'coze' ? config : { provider: 'compatible', baseUrl: 'https://compatible.example/v1', name: 'test', apiKey: 'server-only-test-key' };
+    const contexts: any[] = []; const instructions: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url, init: RequestInit) => {
+      const body = JSON.parse(String(init.body));
+      const [instruction, context] = provider === 'coze' ? body.additional_messages[0].content.split('待分析资料：\n') : [body.messages[0].content, body.messages[1].content];
+      contexts.push(JSON.parse(context)); instructions.push(instruction);
+      return provider === 'coze' ? stream(end(ready())) : new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(ready()) } }] }), { headers: { 'Content-Type': 'application/json' } });
+    }));
+    const call = await start(model);
+    for (const body of [
+      { ...request, brief: '做一个课程资料网站', messages: [] },
+      { ...request, brief: '做一个纯静态的课程资料网站', messages: [] },
+      { ...request, brief: '强动效课程网站', task: 'revise_demo', previous: ready(), changeRequest: '关闭所有动画，功能保持原样' },
+    ]) expect(frames(await (await call(body)).text()).at(-1)).toMatchObject({ type: 'result', result: { status: 'ready' } });
+    expect(contexts.map(context => context.visualIntent?.intensity)).toEqual(['expressive', 'still', 'still']);
+    expect(instructions[0]).toContain('暂停'); expect(instructions[1]).toContain('纯静态still');
+    expect(contexts[2].changeRequest).toBe('关闭所有动画，功能保持原样'); expect(contexts[2].previousHtml).toBe(ready().html);
+  });
   it('streams a readable message before final HTML and keeps the scoped selected references and latest dialog in context', async () => {
     let upstream!: ReadableStreamDefaultController<Uint8Array>; let sent = '';
     const encoder = new TextEncoder();
@@ -208,6 +231,19 @@ describe('generated HTML demo stream', () => {
     vi.stubGlobal('fetch', vi.fn(async () => stream(end(value))));
     expect(frames(await (await (await start())()).text()).at(-1)).toMatchObject({ type: 'error', code: 'DEMO_INVALID_TARGET' });
   });
+  it('lists every missing or repeated target for the single correction', async () => {
+    const broken = ready();
+    broken.html = broken.html.replace('</body>', '<div id="agent-card"></div></body>');
+    broken.pagePlan!.effects.push({ ...broken.pagePlan!.effects[0], target: 'stage-rail' });
+    const requests: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url, init: RequestInit) => {
+      requests.push(JSON.parse(String(init.body)).additional_messages[0].content);
+      return stream(end(requests.length === 1 ? broken : ready()));
+    }));
+    expect(frames(await (await (await start())()).text()).at(-1)).toMatchObject({ type: 'result' });
+    const retry = JSON.parse(requests[1].split('待分析资料：\n')[1]);
+    expect(retry.validationFeedback.invalidTargets).toEqual([{ target: 'agent-card', matches: 2 }, { target: 'stage-rail', matches: 0 }]);
+  });
   it('allows self-contained CSS data images and fragments without rejecting them as external dependencies', async () => {
     const value = ready(); value.html = value.html.replace('.card{background:#fff4}', '.card{background:url("data:image/png;base64,AA==");filter:url(#glass)}');
     vi.stubGlobal('fetch', vi.fn(async () => stream(end(value))));
@@ -257,7 +293,7 @@ describe('generated HTML demo stream', () => {
     const timeout = vi.spyOn(AbortSignal, 'timeout'); let sent = '';
     vi.stubGlobal('fetch', vi.fn(async (_url, init: RequestInit) => {
       sent = String(init.body);
-      return stream(`data: ${JSON.stringify({ choices: [{ delta: { content: JSON.stringify(ready()) } }] })}\n\ndata: [DONE]\n\n`);
+      return stream(`data: ${JSON.stringify({ choices: [{ delta: { content: JSON.stringify(ready()) }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`);
     }));
     const output = frames(await (await (await start({ baseUrl: 'https://compatible.example/v1', name: 'model', apiKey: 'server-only-secret' }))()).text());
     expect(output.at(-1)).toMatchObject({ type: 'result', result: { status: 'ready' } });
@@ -269,6 +305,17 @@ describe('generated HTML demo stream', () => {
     expect(frames(await (await (await start())()).text()).at(-1)).toMatchObject({ type: 'result', result: { status: 'ready' } });
     expect(timeout.mock.calls.map(call => call[0])).toEqual([300000]);
     expect(timers.mock.calls.filter(call => call[1] === 180000)).toHaveLength(2);
+  });
+  it.each(['missing', 'length', 'content_filter'])('rejects compatible HTML with %s completion in both response formats', async reason => {
+    for (const sse of [false, true]) {
+      const finish = reason === 'missing' ? {} : { finish_reason: reason };
+      vi.stubGlobal('fetch', vi.fn(async () => sse
+        ? stream(`data: ${JSON.stringify({ choices: [{ delta: { content: JSON.stringify(ready()) }, ...finish }] })}\n\ndata: [DONE]\n\n`)
+        : new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(ready()) }, ...finish }] }), { headers: { 'Content-Type': 'application/json' } })));
+      const output = frames(await (await (await start({ provider: 'compatible', baseUrl: 'https://compatible.example/v1', name: 'test', apiKey: 'server-only-test-key' }))()).text());
+      expect(output.at(-1)).toMatchObject({ type: 'error' });
+      expect(output.some(event => event.type === 'result')).toBe(false);
+    }
   });
   it('cancels the upstream reader when the preview request disconnects', async () => {
     let signal!: AbortSignal; const cancelled = vi.fn();

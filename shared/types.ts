@@ -73,6 +73,7 @@ export interface DemoRequest {
   selections: Selection[];
   previous?: DemoResult;
   changeRequest?: string;
+  conversationId?: string;
 }
 
 export interface DesignPromptRequest {

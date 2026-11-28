@@ -19,7 +19,7 @@ const architecture = (item = cases[0]) => ({
 });
 const plan = (item = cases[0]) => ({
   subject: item.subject, userTask: item.goal, taskArchitecture: architecture(item), concept: '以具体学习动作组织内容与视觉', composition: item.workspace,
-  primaryVisual: { subject: '任务需要观察或操作的内容', visibleScale: '按当前工作区确定，不占用其他任务空间', material: '清楚可信的主题表现', motion: item.motion },
+  motionDesign: { primary: 'diagram-paths' as const, secondary: [], trigger: 'action' as const, orchestration: 'reactive' as const, layout: 'flow' as const, rationale: '按任务关系描绘与联动，正文保持稳定' }, primaryVisual: { subject: '任务需要观察或操作的内容', visibleScale: '按当前工作区确定，不占用其他任务空间', material: '清楚可信的主题表现', motion: item.motion },
   navigation: '按任务入口切换并恢复已有状态', readingArea: '原文、答案和输入稳定清楚', style: { direction: `让${item.structure}成为内容组织与视觉表达的一体化方向`, alternatives: ['采用连续的内容展开构图与克制线性反馈，减少并列关系'], palette: ['主题强调色', '清楚的阅读背景'], typography: '按内容区分标题与正文层级', composition: item.workspace, surfaces: '工作区使用实色表面与清楚分隔，视觉层次服从内容关系', imagery: `围绕${item.action}提供一致、可信的主题图形`, motion: item.motion, differentiation: '构图、图像和运动共同服务当前任务，不按学科名称套用风格' },
   assets: [], searches: [], acceptance: ['各任务拥有可用的操作空间，帮助内容与当前任务相关'],
 });

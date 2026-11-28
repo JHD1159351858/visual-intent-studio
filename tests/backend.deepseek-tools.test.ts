@@ -113,10 +113,46 @@ describe('DeepSeek tool-calling loop', () => {
   });
 
   it('limits the loop to eight model requests and never silently falls back to a full catalog request', async () => {
-    let count = 0; const fetch = vi.fn(async () => nonStreamTools([toolCall('call-' + ++count)])); vi.stubGlobal('fetch', fetch);
-    await expect(deepseekToolAnswer(config, 'JSON', '小型目录入口', [definition()])).rejects.toMatchObject({ code: 'MODEL_TOOL_LIMIT' });
+    let count = 0; const fetch = vi.fn(async () => nonStreamTools([toolCall('call-' + ++count)])); vi.stubGlobal('fetch', fetch); const tool = definition();
+    await expect(deepseekToolAnswer(config, 'JSON', '小型目录入口', [tool])).rejects.toMatchObject({ code: 'MODEL_TOOL_LIMIT' });
     expect(fetch).toHaveBeenCalledTimes(8);
+    expect(tool.execute).toHaveBeenCalledTimes(7);
     for (const [, options] of fetch.mock.calls as unknown as [string, RequestInit][]) { const body = JSON.parse(String(options.body)); expect(body.tools).toHaveLength(1); expect(body.messages[1].content).toBe('小型目录入口'); }
+  });
+
+  it('uses the eighth request to finish from all seven retrieved results while preserving the source and output requirements', async () => {
+    let count = 0;
+    const fetch = vi.fn(async (_url: string, options: RequestInit) => {
+      const body = JSON.parse(String(options.body)); count++;
+      return body.tool_choice === 'none' ? final() : nonStreamTools([toolCall('read-' + count)]);
+    });
+    vi.stubGlobal('fetch', fetch); const tool = definition();
+    await expect(deepseekToolAnswer(config, '生成JSON；引用必须来自实际读取的来源账本', '机械装配', [tool])).resolves.toContain('最终提示词');
+    expect(fetch).toHaveBeenCalledTimes(8); expect(tool.execute).toHaveBeenCalledTimes(7);
+    const last = JSON.parse(String(fetch.mock.calls[7][1].body));
+    expect(last).toMatchObject({ tool_choice: 'none', thinking: { type: 'enabled' } });
+    expect(last.messages[0].content).toContain('生成JSON；引用必须来自实际读取的来源账本');
+    expect(last.messages[0].content).toMatch(/已返回的工具结果/);
+    expect(last.messages[0].content).toMatch(/正式输出/);
+    expect(last.messages.filter((message: any) => message.role === 'tool').map((message: any) => message.tool_call_id)).toEqual(Array.from({ length: 7 }, (_, index) => 'read-' + (index + 1)));
+    expect(last.messages.filter((message: any) => message.role === 'assistant')).toHaveLength(7);
+    expect(last.messages.filter((message: any) => message.role === 'assistant').every((message: any) => message.reasoning_content === 'private-thought')).toBe(true);
+  });
+
+  it('finishes without more tools as soon as twenty-four calls have returned, even before the eighth request', async () => {
+    let count = 0;
+    const fetch = vi.fn(async (_url: string, options: RequestInit) => {
+      const body = JSON.parse(String(options.body)); count++;
+      return body.tool_choice === 'none' ? final() : nonStreamTools(Array.from({ length: 12 }, (_, index) => toolCall('read-' + count + '-' + index)));
+    });
+    vi.stubGlobal('fetch', fetch); const tool = definition();
+    await expect(deepseekToolAnswer(config, '生成JSON；只使用已读取来源', '需求', [tool])).resolves.toContain('最终提示词');
+    expect(fetch).toHaveBeenCalledTimes(3); expect(tool.execute).toHaveBeenCalledTimes(24);
+    const last = JSON.parse(String(fetch.mock.calls[2][1].body));
+    expect(last.tool_choice).toBe('none');
+    expect(last.messages[0].content).toContain('生成JSON；只使用已读取来源');
+    expect(last.messages[0].content).toMatch(/已返回的工具结果/);
+    expect(last.messages.filter((message: any) => message.role === 'tool')).toHaveLength(24);
   });
 
   it('refuses a batch exceeding the remaining twenty-four-call budget before executing any excess calls', async () => {

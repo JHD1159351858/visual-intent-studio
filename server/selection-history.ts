@@ -2,6 +2,8 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import type { MotionDesign } from '../shared/motion-design';
+import { motionSignatureSchema } from './motion-design';
 
 export interface SelectionMainVisual {
   role: 'background' | 'hero' | 'title';
@@ -28,6 +30,7 @@ export interface SelectionHistoryRecord {
   referenceEntryIds: string[];
   mainVisuals?: SelectionMainVisual[];
   visualDirection?: SelectionVisualDirection;
+  motionDesign?: Omit<MotionDesign, 'rationale'>;
 }
 
 const visualSchema = z.object({
@@ -53,6 +56,7 @@ const recordSchema = z.object({
   referenceEntryIds: z.array(z.string()),
   mainVisuals: z.array(visualSchema).optional(),
   visualDirection: visualDirectionSchema.optional(),
+  motionDesign: motionSignatureSchema.optional(),
 });
 const queues = new Map<string, Promise<void>>();
 

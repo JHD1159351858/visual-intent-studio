@@ -115,7 +115,9 @@ export async function deepseekToolAnswer(config: DeepSeekConfig, instruction: st
   try {
     for (let roundIndex = 0; roundIndex < 8; roundIndex++) {
       signal.throwIfAborted();
-      const response = await abortable(fetch(endpoint, { method: 'POST', redirect: 'error', signal, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey}` }, body: JSON.stringify({ model: config.name, stream: true, thinking: { type: 'enabled' }, reasoning_effort: 'high', max_tokens: 32768, tools: definitions, messages }) }), signal);
+      const finishOnly = roundIndex === 7 || callCount >= 24;
+      const requestMessages: Message[] = finishOnly ? [{ role: 'system', content: instruction + '\n\n当前已到本次检索的最后输出轮。请基于已返回的工具结果，遵循原任务、输出格式和来源账本/验证要求，直接完成正式输出；不要再调用工具，也不要编造未读取的来源或验证结果。证据不足时按原协议处理。' }, ...messages.slice(1)] : messages;
+      const response = await abortable(fetch(endpoint, { method: 'POST', redirect: 'error', signal, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey}` }, body: JSON.stringify({ model: config.name, stream: true, thinking: { type: 'enabled' }, reasoning_effort: 'high', max_tokens: 32768, tools: definitions, ...(finishOnly ? { tool_choice: 'none' } : {}), messages: requestMessages }) }), signal);
       signal.throwIfAborted();
       if (!response.ok) {
         await response.body?.cancel();
@@ -125,7 +127,7 @@ export async function deepseekToolAnswer(config: DeepSeekConfig, instruction: st
       signal.throwIfAborted();
       if (round.finish === 'stop') return round.message.content!;
       const calls = round.message.tool_calls!;
-      if (callCount + calls.length > 24 || roundIndex === 7) throw limit();
+      if (finishOnly || callCount + calls.length > 24) throw limit();
       // DeepSeek thinking-mode tool calls require the complete assistant reasoning in every follow-up request.
       // Keep it only in this server-side conversation; never send it to UI callbacks or logs.
       messages.push(round.message); callCount += calls.length;

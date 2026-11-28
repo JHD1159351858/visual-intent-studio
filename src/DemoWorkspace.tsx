@@ -15,7 +15,7 @@ export default function DemoWorkspace({ saved, outdated, busy, generating, strea
   async function copy() { try { await navigator.clipboard.writeText(result?.developerPrompt || ''); onNotice('已复制专业提示词'); } catch { setTab('prompt'); onNotice('剪贴板不可用，请在提示词文本框中全选复制。'); } }
   function revise(event: FormEvent) { event.preventDefault(); if (change.trim() && !busy) onRevise(change.trim()); }
 
-  return <section className="demo-workspace panel" aria-label="页面生成与预览">
+  return <section id="generated-page" className="demo-workspace panel" aria-label="页面生成与预览">
     <div className="demo-heading"><div><span className="eyebrow">把当前需求变成可操作的页面</span><h2>{result ? '你的页面 Demo' : '生成你的第一版页面'}{saved && <span className="demo-version">版本 {saved.version}</span>}</h2></div><button className="button primary" disabled={busy || !canGenerate || !modelConfigured} onClick={onGenerate}>{generating ? <LoaderCircle size={16} className="spin" /> : <RefreshCw size={16} />}{result ? '重新生成页面' : '生成页面'}</button></div>
     {!modelConfigured && <p className="helper">连接智能体后，可以生成完整页面与专业提示词。</p>}
     {result && outdated && <p className="demo-outdated" role="status">需求已变化，当前显示上一版。重新生成或应用页面修改后，会更新预览与提示词。</p>}

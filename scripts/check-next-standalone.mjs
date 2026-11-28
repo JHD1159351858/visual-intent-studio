@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { chromium } from 'playwright';
 
@@ -22,7 +22,7 @@ const taskArchitecture = {
   taskViews: [{ name: '课程资料问答', task: '从资料中理解问题并核对来源', workspace: '输入、答案与可展开出处组成稳定工作区', interaction: '输入问题后查看对应答案和资料', motion: '资料关系可变化，输入与阅读保持稳定', support: '解释随当前答案展开' }],
 };
 const style = { direction: '浅色资料图谱与稳定阅读面的课程工作界面', alternatives: ['以连续原文与边注展开组织资料阅读'], palette: ['浅色阅读背景', '深色正文', '主题强调色'], typography: '使用系统字体，标题、正文与来源层级清楚。', composition: '问题输入与资料图形并列，答案和出处按阅读顺序展开', surfaces: '清楚的实色阅读面配细线资料关系', imagery: '资料形态与关系图共享清晰轮廓', motion: '资料关联缓慢变化，正文和输入保持稳定', differentiation: `由资料图谱、浅色阅读材质与关联运动共同定义方向。${stylePrivateMarker}` };
-const steps = []; const modelCalls = []; let child; let browser; let fake;
+const steps = []; const modelCalls = []; const demoUiRequests = []; let child; let browser; let fake; let pendingDemoUi;
 let ready = []; let cancelUpstreamStarted = false; let cancelledUpstream = false; let writerFinalSent = false; let finalSent = false; let failure;
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const record = (name, details = {}) => { steps.push({ name, ...details }); console.log('PASS ' + name); };
@@ -40,6 +40,14 @@ function complete(response, content, tool, task) {
 }
 async function fakeModel(request, response) {
   try {
+    if (request.url === '/ui-demo-stream') {
+      let text = ''; for await (const chunk of request) text += chunk;
+      const body = JSON.parse(text); demoUiRequests.push(body);
+      response.writeHead(200, { 'Content-Type': 'text/event-stream', 'Access-Control-Allow-Origin': base });
+      response.write(`data: ${JSON.stringify({ type: 'message', content: '正在整理一句话需求并设计页面…' })}\n\n`);
+      await new Promise(resolve => { pendingDemoUi = { body, finish(event) { pendingDemoUi = undefined; response.end(`data: ${JSON.stringify(event)}\n\n`); resolve(); } }; });
+      return;
+    }
     assert.equal(request.url, '/v1/chat/completions');
     let text = ''; for await (const chunk of request) text += chunk;
     const sent = JSON.parse(text); const context = JSON.parse(sent.messages[1].content);
@@ -63,7 +71,7 @@ async function fakeModel(request, response) {
         taskArchitecture,
         concept: '资料主题图形连接输入与答案区域，保持操作入口清楚。',
         composition: '问题输入与资料主题主视觉并列，下方展示答案和可展开的出处。',
-        primaryVisual: { subject: '课程资料与来源关系图形', visibleScale: '首屏中可辨识的主要图形', material: '边缘清楚、层次分明的资料形态', motion: '资料关系缓慢变化，输入与正文保持稳定，支持暂停。' },
+        motionDesign: { primary: 'diagram-paths', secondary: [], trigger: 'action', orchestration: 'reactive', layout: 'flow', rationale: '按任务关系描绘与联动，正文保持稳定' }, primaryVisual: { subject: '课程资料与来源关系图形', visibleScale: '首屏中可辨识的主要图形', material: '边缘清楚、层次分明的资料形态', motion: '资料关系缓慢变化，输入与正文保持稳定，支持暂停。' },
         navigation: '提问、资料与历史记录均有明确可操作入口。', readingArea: '答案和资料出处放在独立稳定阅读面。',
         style,
         assets: [{ name: '资料主题图形', acquisition: '按需求独立绘制或获取合适素材', quality: '主体轮廓清楚，适配首屏尺寸', fallback: '使用静态资料关系图形' }],
@@ -103,6 +111,61 @@ async function waitFor(predicate, milliseconds = 15000) {
   const until = Date.now() + milliseconds;
   while (Date.now() < until) { if (await predicate()) return; await delay(100); }
   throw Error('等待验收条件超时');
+}
+function demoUiResult(title) {
+  return { status: 'ready', message: '页面与专业提示词已生成（UI协议测试示例）', pagePlan: { summary: title, features: ['可点击的示例交互'], layout: '标题与操作按钮', visualStyle: '协议测试基础布局', effects: [], assumptions: ['本页面为本地UI假模型测试示例，不代表真实生成质量。'] }, html: `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${title}</title></head><body><main><h1>${title}</h1><button id="operate">切换示例</button></main><script>document.getElementById('operate').onclick=()=>{document.querySelector('h1').textContent='示例交互已完成'}</script></body></html>`, developerPrompt: `实现${title}与一个可操作按钮；本段为UI协议测试示例。` };
+}
+async function waitForDemoUi(page) {
+  await page.getByRole('status', { name: '页面生成流式回复' }).getByText('正在整理一句话需求并设计页面…', { exact: true }).waitFor();
+  await waitFor(() => pendingDemoUi);
+  assert.ok(await page.getByRole('link', { name: '查看生成进度', exact: true }).isVisible());
+  return pendingDemoUi.body;
+}
+async function checkGenerationUi(page) {
+  const startCount = demoUiRequests.length;
+  const firstBrief = '做一个可切换结构的生物学习网站'; const secondBrief = '做一个可调参数的物理实验网站';
+  await page.getByRole('button', { name: '新对话', exact: true }).click();
+  await page.getByLabel('输入需求或调整意见', { exact: true }).fill(firstBrief);
+  await page.getByRole('button', { name: '生成网站', exact: true }).click();
+  const first = await waitForDemoUi(page);
+  assert.equal(first.task, 'generate_demo'); assert.equal(first.brief, firstBrief); assert.ok(first.conversationId);
+  assert.deepEqual(first.messages, [{ role: 'user', content: firstBrief }]);
+  assert.equal(await page.getByLabel('输入需求或调整意见', { exact: true }).inputValue(), '');
+  pendingDemoUi.finish({ type: 'result', result: demoUiResult('生物示例页面') });
+  const preview = page.frameLocator('iframe[title="生成的页面 Demo"]');
+  await preview.getByRole('heading', { name: '生物示例页面', exact: true }).waitFor();
+  const previewLink = page.getByRole('link', { name: '查看网站预览 →', exact: true });
+  await previewLink.waitFor(); assert.equal(await previewLink.getAttribute('href'), '#generated-page'); await previewLink.click();
+  await preview.getByRole('button', { name: '切换示例', exact: true }).click();
+  await preview.getByRole('heading', { name: '示例交互已完成', exact: true }).waitFor();
+  await page.getByLabel('修改这个页面', { exact: true }).fill('生物会话尚未提交的局部修改');
+  await page.getByRole('button', { name: '新对话', exact: true }).click();
+  assert.equal(await page.locator('iframe[title="生成的页面 Demo"]').count(), 0);
+  await page.getByLabel('输入需求或调整意见', { exact: true }).fill(secondBrief);
+  await page.getByRole('button', { name: '生成网站', exact: true }).click();
+  const second = await waitForDemoUi(page);
+  assert.equal(second.task, 'generate_demo'); assert.equal(second.brief, secondBrief); assert.ok(second.conversationId); assert.notEqual(second.conversationId, first.conversationId);
+  assert.deepEqual(second.messages, [{ role: 'user', content: secondBrief }]); assert.equal(second.previous, undefined);
+  pendingDemoUi.finish({ type: 'error', error: 'UI协议测试：本次生成失败，请重试。' });
+  const workspace = page.getByRole('region', { name: '页面生成与预览', exact: true });
+  await workspace.getByRole('alert').getByText('UI协议测试：本次生成失败，请重试。', { exact: true }).waitFor();
+  const retry = page.getByRole('button', { name: '重试页面生成', exact: true }); await retry.waitFor();
+  assert.ok(await retry.isEnabled()); assert.equal(await page.locator('iframe[title="生成的页面 Demo"]').count(), 0);
+  await retry.click(); const retried = await waitForDemoUi(page); assert.deepEqual(retried, second);
+  pendingDemoUi.finish({ type: 'result', result: demoUiResult('物理示例页面') });
+  await preview.getByRole('heading', { name: '物理示例页面', exact: true }).waitFor();
+  assert.equal(await page.getByLabel('修改这个页面', { exact: true }).inputValue(), '');
+  assert.equal(demoUiRequests.length - startCount, 3);
+  await page.getByLabel('修改这个页面', { exact: true }).fill('物理会话尚未提交的局部修改');
+  await page.getByRole('button', { name: '对话记录', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: new RegExp(firstBrief) }).click();
+  await preview.getByRole('heading', { name: '生物示例页面', exact: true }).waitFor();
+  assert.equal(await page.getByLabel('修改这个页面', { exact: true }).inputValue(), '');
+  await page.getByRole('button', { name: '对话记录', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: new RegExp(secondBrief) }).click();
+  await preview.getByRole('heading', { name: '物理示例页面', exact: true }).waitFor();
+  assert.equal(await page.getByLabel('修改这个页面', { exact: true }).inputValue(), '');
+  return demoUiRequests.length - startCount;
 }
 
 try {
@@ -148,7 +211,14 @@ try {
       assert.equal(response.status, 206, entry.id); assert.match(response.headers.get('content-type'), /^video\//); assert.match(response.headers.get('content-range'), /^bytes 0-31\/\d+$/); assert.equal((await response.arrayBuffer()).byteLength, 32);
     }
   }));
-  const head = await fetch(base + first.preview.url, { method: 'HEAD' }); assert.equal(head.status, 200); assert.ok(Number(head.headers.get('content-length')) > 32); assert.equal((await head.arrayBuffer()).byteLength, 0);
+  const fileSize = (await stat(path.join(standalone, first.preview.url))).size; assert.ok(fileSize > 32);
+  const head = await fetch(base + first.preview.url, { method: 'HEAD' }); assert.equal(head.status, 200);
+  assert.match(head.headers.get('content-type'), /^video\//); assert.equal(head.headers.get('accept-ranges'), 'bytes');
+  // Next may strip Content-Length when forwarding a Route Handler Response.
+  const contentLength = head.headers.get('content-length'); if (contentLength !== null) assert.equal(Number(contentLength), fileSize);
+  assert.equal((await head.arrayBuffer()).byteLength, 0);
+  const headRange = await fetch(base + first.preview.url, { method: 'HEAD', headers: { Range: 'bytes=0-31' } });
+  assert.equal(headRange.status, 206); assert.equal(headRange.headers.get('content-range'), `bytes 0-31/${fileSize}`); assert.equal((await headRange.arrayBuffer()).byteLength, 0);
   const invalidRange = await fetch(base + first.preview.url, { headers: { Range: 'bytes=999999999999-' } }); assert.equal(invalidRange.status, 416); await invalidRange.arrayBuffer();
   record('全部350条视频Range读取206，HEAD与416正确', { videos: ready.length, concurrency: 6 });
 
@@ -183,8 +253,13 @@ try {
     try {
       page.on('pageerror', error => errors.push(error.message));
       await page.route('**/*', route => route.request().url().startsWith(base + '/') ? route.continue() : route.abort());
+      await page.route('**/api/demo/stream', route => route.continue({ url: `http://127.0.0.1:${fakePort}/ui-demo-stream` }));
       await page.goto(base, { waitUntil: 'networkidle' }); await page.getByRole('button', { name: '工作台', exact: true }).waitFor();
       assert.ok(await page.locator('.candidate-card').count());
+      if (viewport.width <= 400) {
+        const mobileControls = await page.locator('.composer-actions .button, .demo-workspace .button').evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().height));
+        assert.ok(mobileControls.length > 0 && mobileControls.every(height => height >= 44), '手机生成与修改入口应有至少44px点击高度');
+      }
       if (viewport.width > 400) for (const provenance of ['source-recording', 'reference-recording', 'original']) {
         const entry = ready.find(item => item.preview.provenance === provenance); assert.ok(entry);
         const video = await page.evaluate(async url => {
@@ -197,8 +272,10 @@ try {
       await page.locator('.video-expand').first().click(); await page.getByRole('dialog').waitFor(); assert.equal(await page.getByRole('dialog').locator('video').count(), 1);
       await page.screenshot({ path: path.join(output, `standalone-${viewport.width}.png`), fullPage: false });
       await page.getByRole('button', { name: '关闭', exact: true }).click();
+      const demoUiRequestCount = await checkGenerationUi(page);
       assert.deepEqual(errors, []);
       record(`${viewport.width}px页面无运行错误、视频放大弹窗可用`, { isolatedBrowserStorage: true, ...(viewport.width > 400 ? { decodedProvenances: 3 } : {}) });
+      record(`${viewport.width}px一句话生成网站、可见进度、交互预览、失败重试与会话草稿隔离通过`, { boundary: '仅拦截Demo SSE的本地假模型UI协议测试，不代表真实视觉验收', generateRequests: demoUiRequestCount });
     } finally { await context.close(); }
   }
 } catch (error) {
@@ -208,5 +285,5 @@ try {
   if (child && child.exitCode === null) { const exited = once(child, 'exit'); child.kill(); await Promise.race([exited, delay(5000)]); if (child.exitCode === null) child.kill('SIGKILL'); }
   if (fake) { fake.closeAllConnections(); await new Promise(resolve => fake.close(resolve)); }
   await mkdir(output, { recursive: true });
-  await writeFile(path.join(output, 'standalone-check.json'), JSON.stringify({ verifiedAt: new Date().toISOString(), success: !failure, boundary: '独立Next生产包+本地假模型协议验收，未验证付费模型或外部部署平台；浏览器存储隔离，fixture选材历史只写standalone目录。', steps, modelCalls, ...(failure ? { error: failure instanceof Error ? failure.message : String(failure) } : {}) }, null, 2));
+  await writeFile(path.join(output, 'standalone-check.json'), JSON.stringify({ verifiedAt: new Date().toISOString(), success: !failure, boundary: '独立Next生产包+本地假模型协议/UI验收，未验证真实生成视觉质量、付费模型或外部部署平台；浏览器存储隔离，fixture选材历史只写standalone目录。', steps, modelCalls, demoUiRequests: demoUiRequests.map(({ task, conversationId }) => ({ task, conversationId })), ...(failure ? { error: failure instanceof Error ? failure.message : String(failure) } : {}) }, null, 2));
 }

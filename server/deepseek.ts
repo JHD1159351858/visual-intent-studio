@@ -6,7 +6,7 @@ export const DEEPSEEK_MAX_DURATION_MS = 600000;
 const invalidResponse = () => new ApiError('DeepSeek 没有返回完整的生成结果；已保留输入和选择，请重试。', 502, 'MODEL_INVALID_RESPONSE');
 const hasText = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
 
-export async function deepseekAnswer(config: DeepSeekConfig, instruction: string, context: string, options: { onText?: (content: string) => void; signal?: AbortSignal } = {}): Promise<string> {
+export async function deepseekAnswer(config: DeepSeekConfig, instruction: string, context: string, options: { onText?: (content: string) => void; signal?: AbortSignal; thinking?: 'enabled' | 'disabled'; reasoningEffort?: 'low' | 'high' } = {}): Promise<string> {
   const base = config.baseUrl.replace(/\/+$/, '');
   const endpoint = base.endsWith('/chat/completions') ? base : base + '/chat/completions';
   const timeout = new AbortController();
@@ -17,7 +17,8 @@ export async function deepseekAnswer(config: DeepSeekConfig, instruction: string
   const signal = options.signal ? AbortSignal.any([timeout.signal, options.signal]) : timeout.signal;
   try {
     signal.throwIfAborted();
-    const response = await fetch(endpoint, { method: 'POST', redirect: 'error', signal, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey}` }, body: JSON.stringify({ model: config.name, stream: true, thinking: { type: 'enabled' }, reasoning_effort: 'high', max_tokens: 32768, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: instruction }, { role: 'user', content: context }] }) });
+    const thinking = options.thinking ?? 'enabled';
+    const response = await fetch(endpoint, { method: 'POST', redirect: 'error', signal, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey}` }, body: JSON.stringify({ model: config.name, stream: true, thinking: { type: thinking }, ...(thinking === 'enabled' ? { reasoning_effort: options.reasoningEffort ?? 'high' } : { temperature: 0.2 }), max_tokens: 32768, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: instruction }, { role: 'user', content: context }] }) });
     if (!response.ok) {
       await response.body?.cancel();
       throw new ApiError(`DeepSeek 服务返回 HTTP ${response.status}；请检查服务端密钥、模型名称和账户状态后重试。`, response.status === 401 || response.status === 403 ? 503 : 502, 'MODEL_HTTP_ERROR');

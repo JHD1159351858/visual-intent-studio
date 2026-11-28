@@ -18,7 +18,7 @@ const model: ModelConfig = { provider: 'deepseek', baseUrl: 'https://model.examp
 const entry = (id: string, name: string): CatalogEntry => ({ id, name, title: name, stage: 'style', description: name + '独立装饰层的持续运动', aliases: [], tags: [], placements: ['主视觉'], trigger: '持续', sourceId: 'reactbits', sourceUrl: `https://reactbits.dev/components/${id}`, preview: { type: 'video', url: `/media/${id}.webm`, verified: true, provenance: 'source-recording' }, status: 'ready', updatedAt: '' });
 const entries = [entry('orbit', 'Prism Orbit'), entry('glass', 'Clear Glass'), entry('grid', 'Grid Scan')];
 const request: DesignPromptRequest = { brief: '制作天文观测助手，整理观测步骤和记录，界面清晰', messages: [{ role: 'user', content: '先展示观测任务，保留记录入口' }], selections: [], conversationId: 'workflow-page' };
-const requirementDraft = () => ({ goal: '天文观测助手', audience: '观测者', features: ['整理观测步骤', '观测记录'], visualStyle: '清晰', motion: 'balanced' as const, constraints: '先展示观测任务，保留记录入口' });
+const requirementDraft = () => ({ goal: '天文观测助手', audience: '观测者', features: ['整理观测步骤', '观测记录'], visualStyle: '清晰', motion: 'expressive' as const, constraints: '先展示观测任务，保留记录入口' });
 const prompt = '请在目标工程实际实现天文观测助手，先检查现有工程再决定技术组织。页面中心保留完整可读的任务区，任务步骤与记录入口始终可用。主视觉仅占首屏宽度的10%，采用独立装饰层；正文和输入保持稳定。演示数据标注演示；手机恢复单列，支持暂停与减少动态，并交付源代码、可运行页面和真实检查结果。';
 const ready = (changes: Partial<DesignPromptResult> = {}): DesignPromptResult => ({ message: '提示词已整理', developerPrompt: prompt, referenceEntryIds: [], assumptions: [], requirementDraft: requirementDraft(), mainVisuals: [], ...changes });
 const observationArchitecture = {
@@ -34,7 +34,7 @@ const observationStyle = {
   imagery: '准确星图、轨道与观测轮廓共享细致线性语言', motion: '观测图形缓慢环绕，输入与阅读不移动',
   differentiation: '以图谱构图、深色半透明材质和空间运动形成整体方向，风格规划私有标记。',
 };
-const plan = (subject = '天文观测', taskArchitecture = observationArchitecture, style = observationStyle) => ({ subject, userTask: `${subject}任务与记录`, taskArchitecture, concept: `${subject}主题的空间秩序，规划私有标记`, composition: '主要任务居中，记录入口常驻，装饰主体与阅读面分层', primaryVisual: { subject: `${subject}主题主体`, visibleScale: '投影主体占首屏宽度约45%', material: '细致半透明材质', motion: '装饰层缓慢环绕，正文静止' }, navigation: '任务和记录用明确入口切换', readingArea: '正文使用稳定的高对比阅读面', style, assets: [{ name: `${subject}主体轮廓`, acquisition: '使用真实可授权轮廓或精细绘制', quality: '轮廓完整，放大无明显锯齿', fallback: '可信静态轮廓' }], searches: [{ query: 'Prism Orbit', purpose: '寻找独立的环绕装饰机制', layer: 'page-background' }], acceptance: ['首屏任务和记录入口清楚', '装饰层不遮挡正文', '手机和减少动态可用'] });
+const plan = (subject = '天文观测', taskArchitecture = observationArchitecture, style = observationStyle) => ({ subject, userTask: `${subject}任务与记录`, taskArchitecture, concept: `${subject}主题的空间秩序，规划私有标记`, composition: '主要任务居中，记录入口常驻，装饰主体与阅读面分层', motionDesign: { primary: 'diagram-paths' as const, secondary: [], trigger: 'action' as const, orchestration: 'reactive' as const, layout: 'flow' as const, rationale: '按任务关系描绘与联动，正文保持稳定' }, primaryVisual: { subject: `${subject}主题主体`, visibleScale: '投影主体占首屏宽度约45%', material: '细致半透明材质', motion: '装饰层缓慢环绕，正文静止' }, navigation: '任务和记录用明确入口切换', readingArea: '正文使用稳定的高对比阅读面', style, assets: [{ name: `${subject}主体轮廓`, acquisition: '使用真实可授权轮廓或精细绘制', quality: '轮廓完整，放大无明显锯齿', fallback: '可信静态轮廓' }], searches: [{ query: 'Prism Orbit', purpose: '寻找独立的环绕装饰机制', layer: 'page-background' }], acceptance: ['首屏任务和记录入口清楚', '装饰层不遮挡正文', '手机和减少动态可用'] });
 const pass = () => ({ verdict: 'pass', summary: '检查通过，审查私有标记', issues: [] });
 const revise = () => ({ verdict: 'revise', summary: '主视觉可见占比不足', issues: [{ category: 'composition', problem: '主体太小，不能形成规划要求的焦点', evidence: '主视觉仅占首屏宽度的10%', fix: '将投影后主体提高到首屏宽度约45%，阅读面保持稳定' }] });
 
@@ -64,7 +64,7 @@ function useModel(handlers: { plan?: Handler; write?: Handler; review?: Handler;
     if (task === 'plan_design') return handlers.plan ? handlers.plan(call, index) : response(plan());
     if (task === 'review_design_prompt') return handlers.review ? handlers.review(call, index) : response(pass());
     if (task === 'generate_prompt') return handlers.write ? handlers.write(call, index) : response(ready());
-    if (task === 'repair_design_prompt_json') return handlers.format ? handlers.format(call, index) : response(ready());
+    if (task === 'repair_design_prompt_json' || task === 'finish_design_prompt') return handlers.format ? handlers.format(call, index) : response(ready());
     throw new Error(`Unexpected workflow task: ${task}`);
   });
   vi.stubGlobal('fetch', mock);
@@ -137,6 +137,18 @@ describe('DeepSeek independent design planning and review workflow', () => {
     expect(network.stages()).toEqual(['plan_design', 'generate_prompt', 'repair_design_prompt_json', 'review_design_prompt']);
     expect(result).not.toHaveProperty('assumptionsNote');
     expect(result.designProcess?.reviewed).toBe(true);
+  });
+
+  it('synthesizes from actual read results if the provider returns a DSML tool request as its final text', async () => {
+    const { root } = await fixture();
+    const network = useModel({ write: (call, index) => index < 2 ? writeWithReference(call, ready()) : rawResponse('<｜｜DSML｜｜ calls>unexecuted-query</｜｜DSML｜｜ calls>'), format: () => response(ready({ referenceEntryIds: ['orbit'] })) });
+    const result = await generateDesignPrompt(model, request, entries, root);
+    const synthesis = network.calls.find(call => call.context.task === 'finish_design_prompt')!;
+    expect(result.referenceEntryIds).toEqual(['orbit']);
+    expect(synthesis.body.tools).toBeUndefined();
+    expect(synthesis.context.readReferences.map((entry: { id: string }) => entry.id)).toEqual(['orbit']);
+    expect(JSON.stringify(synthesis.context)).not.toContain('unexecuted-query');
+    expect(network.stages()).toEqual(['plan_design', 'generate_prompt', 'finish_design_prompt', 'review_design_prompt']);
   });
 
   it('plans, searches and reads references, then reviews before recording a successful result', async () => {

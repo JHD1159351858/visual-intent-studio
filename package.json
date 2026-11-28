@@ -21,8 +21,9 @@
   "dependencies": {
     "cheerio": "latest",
     "dotenv": "latest",
+    "jsonrepair": "3.15.0",
     "lucide-react": "latest",
-    "next": "16.4.3",
+    "next": "16.4.6",
     "react": "latest",
     "react-dom": "latest",
     "zod": "latest"

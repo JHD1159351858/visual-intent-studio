@@ -2,6 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { motionIntensity } from '../shared/motion';
 
 describe('requested motion intensity', () => {
+  it('makes a plain-language new website expressive without requiring animation terminology', () => {
+    expect(motionIntensity({ brief: '做一个能调参数观察波的物理实验网站' })).toBe('expressive');
+    expect(motionIntensity({ brief: '做一个摄影师个人作品集' })).toBe('expressive');
+    expect(motionIntensity({ brief: '做一个活动报名网站，适度动效' })).toBe('balanced');
+  });
   it('lets the latest explicit strong request override an earlier clean or static brief', () => {
     expect(motionIntensity({ brief: '课程资料查询，纯静态页面', messages: [{ role: 'user', content: '动态效果不够，我想要那种动效特别强的' }] })).toBe('expressive');
   });

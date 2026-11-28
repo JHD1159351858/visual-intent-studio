@@ -1,4 +1,5 @@
 import type { VisualLayer } from './types';
+import type { MotionDesign } from './motion-design';
 
 export interface DesignPlan {
   subject: string;
@@ -15,6 +16,7 @@ export interface DesignPlan {
   primaryVisual: { subject: string; visibleScale: string; material: string; motion: string };
   navigation: string;
   readingArea: string;
+  motionDesign: MotionDesign;
   style: {
     direction: string;
     alternatives: string[];
